@@ -369,6 +369,19 @@ function catFullLabel(cat){
   return prefix ? `${prefix} — ${cat.name}` : cat.name;
 }
 
+/* اسم الصنف الكامل في الفواتير: المنتج ↳ التصنيف — الصنف (من الصنف الحالي، وإلا الاسم المحفوظ) */
+function itemFullLabel(it){
+  const cat = it && it.catId ? state.categories.find(c=>c.id===it.catId) : null;
+  return cat ? catFullLabel(cat) : ((it && it.catName) || "");
+}
+function itemCatOf(it){ return it && it.catId ? state.categories.find(c=>c.id===it.catId) : null; }
+function itemFamilyOf(it){ const c = itemCatOf(it); return c ? catFamilyName(c) : ""; }
+function itemSubOf(it){ const c = itemCatOf(it); return c ? catSubName(c) : ""; }
+function invNewestFirst(a,b){ return (b.date||"").localeCompare(a.date||"") || ((b.number||0)-(a.number||0)); }
+function newestFirstIdx(arr){
+  return (arr||[]).map((e,i)=>({e,i})).sort((x,y)=> (y.e.date||"").localeCompare(x.e.date||"") || (y.i-x.i));
+}
+
 function defaultState(){
   const {families, subs, familyByName} = buildDefaultTaxonomy();
   return {
@@ -1329,10 +1342,10 @@ function barcodeScanBarHtml(context){
 }
 function invoiceTotalQty(items){ return items.reduce((s,it)=>s+(Number(it.qty)||0),0); }
 function buildInvoiceItemRowsHtml(items){
-  return items.map(it=>`<tr><td>${esc(it.catName)}</td><td>${esc(it.color||'-')}</td><td>${fmtNum(it.price)}</td><td>${fmtNum(it.qty)}</td><td>${fmtNum(it.total)}</td></tr>`).join('');
+  return items.map(it=>`<tr><td>${esc(itemFullLabel(it))}</td><td>${esc(it.color||'-')}</td><td>${fmtNum(it.price)}</td><td>${fmtNum(it.qty)}</td><td>${fmtNum(it.total)}</td></tr>`).join('');
 }
 function buildInvoiceItemShareLines(items){
-  return items.map(it=>`- ${it.catName}${it.color?" ("+it.color+")":""}: ${fmtNum(it.qty)} × ${fmtNum(it.price)} = ${fmtNum(it.total)}`);
+  return items.map(it=>`- ${itemFullLabel(it)}${it.color?" ("+it.color+")":""}: ${fmtNum(it.qty)} × ${fmtNum(it.price)} = ${fmtNum(it.total)}`);
 }
 function printPurchaseInvoice(id){
   const inv = state.purchaseInvoices.find(i=>i.id===id);
@@ -2619,7 +2632,63 @@ function addDraftPurchaseItem(){
   puDraftItems.push({catId, catName:cat.name, color, price, qty, total: Math.round(price*qty*100)/100});
   render();
 }
-function removeDraftPurchaseItem(idx){ puDraftItems.splice(idx,1); render(); }
+function removeDraftPurchaseItem(idx){ draftRowEdit=null; puDraftItems.splice(idx,1); render(); }
+/* ===== تعديل بند داخل الفاتورة بدون حذفه (مشتريات + فواتير مبدئية) ===== */
+let draftRowEdit = null; // {kind:'pu'|'pd', idx}
+function draftColorOptionsHtml(kind, catId, selected){
+  if(kind==='pd'){
+    const cat = state.categories.find(c=>c.id===catId);
+    let h = `<option value="">بدون لون</option>`;
+    if(cat && cat.colors){
+      h += sortColorsCanonical(Object.keys(cat.colors)).map(c=>`<option value="${esc(c)}" ${selected===c?'selected':''}>${esc(c)} (${fmtNum(effectiveColorQty(cat,c))})</option>`).join("");
+      if(selected && !(selected in cat.colors)) h += `<option value="${esc(selected)}" selected>${esc(selected)}</option>`;
+    }
+    return h;
+  }
+  let h = colorCatalogSelectOptions(selected, null, "بدون لون");
+  if(selected && !colorCatalog().includes(selected)) h += `<option value="${esc(selected)}" selected>${esc(selected)}</option>`;
+  return h;
+}
+function draftRowHtml(kind, it, i){
+  const arr = kind==='pu' ? puDraftItems : pdDraftItems;
+  if(draftRowEdit && draftRowEdit.kind===kind && draftRowEdit.idx===i){
+    const cats = state.categories.map(c=>`<option value="${c.id}" ${c.id===it.catId?'selected':''}>${esc(catFullLabel(c))}</option>`).join("");
+    return `<tr style="background:var(--gold-soft,#FBF3DC);">
+      <td><select id="de_cat" style="max-width:260px;" onchange="onDraftRowCatChange('${kind}')">${cats}</select></td>
+      <td><select id="de_color">${draftColorOptionsHtml(kind, it.catId, it.color||"")}</select></td>
+      <td><input type="number" step="0.01" id="de_price" value="${esc(String(it.price))}" style="width:80px;"></td>
+      <td><input type="number" step="1" id="de_qty" value="${esc(String(it.qty))}" style="width:70px;"></td>
+      <td>${fmtNum(it.total)}</td>
+      <td style="white-space:nowrap;"><button class="btn gold" onclick="saveDraftRowEdit('${kind}')">✔ حفظ</button> <button class="btn ghost" onclick="cancelDraftRowEdit()">✖</button></td></tr>`;
+  }
+  return `<tr><td>${esc(itemFullLabel(it))}</td><td>${esc(it.color||"-")}</td><td>${fmtNum(it.price)}</td><td>${fmtNum(it.qty)}</td><td>${fmtNum(it.total)}</td>
+    <td style="white-space:nowrap;"><button class="btn ghost" onclick="startDraftRowEdit('${kind}',${i})">✏️ تعديل</button> <button class="btn ghost" onclick="${kind==='pu'?'removeDraftPurchaseItem':'removeDraftPendingItem'}(${i})">إزالة</button></td></tr>`;
+}
+function startDraftRowEdit(kind, idx){ draftRowEdit = {kind, idx}; render(); }
+function cancelDraftRowEdit(){ draftRowEdit = null; render(); }
+function onDraftRowCatChange(kind){
+  const catId = document.getElementById("de_cat").value;
+  const sel = document.getElementById("de_color");
+  if(sel) sel.innerHTML = draftColorOptionsHtml(kind, catId, "");
+}
+function saveDraftRowEdit(kind){
+  if(!draftRowEdit || draftRowEdit.kind!==kind) return;
+  const arr = kind==='pu' ? puDraftItems : pdDraftItems;
+  const it = arr[draftRowEdit.idx]; if(!it) { draftRowEdit = null; render(); return; }
+  const catId = document.getElementById("de_cat").value;
+  const cat = state.categories.find(c=>c.id===catId);
+  const color = document.getElementById("de_color").value;
+  const price = parseFloat(document.getElementById("de_price").value);
+  const qty = parseFloat(document.getElementById("de_qty").value);
+  if(!cat){ alert("اختر الصنف"); return; }
+  if(!price || price<=0 || !qty || qty<=0){ alert("يرجى إدخال سعر القطعة والعدد (قيمة موجبة أكبر من صفر)"); return; }
+  it.catId = catId; it.catName = cat.name; it.color = color; it.price = price; it.qty = qty;
+  it.total = Math.round(price*qty*100)/100;
+  if(kind==='pu' && color) ensureBarcodeForItem(catId, color);
+  draftRowEdit = null;
+  render();
+}
+
 function addDraftPurchasePayment(){
   const account = document.getElementById("pu_pay_account").value;
   const amount = parseFloat(document.getElementById("pu_pay_amount").value);
@@ -2712,8 +2781,7 @@ function renderPurchasesPage(){
   const total = puDraftTotal(), paid = puDraftPaid(), remaining = Math.round((total-paid)*100)/100;
 
   const itemsRows = puDraftItems.map((it,i)=>`
-    <tr><td>${esc(it.catName)}</td><td>${esc(it.color||"-")}</td><td>${fmtNum(it.price)}</td><td>${fmtNum(it.qty)}</td><td>${fmtNum(it.total)}</td>
-      <td><button class="btn ghost" onclick="removeDraftPurchaseItem(${i})">إزالة</button></td></tr>`
+    ${draftRowHtml('pu', it, i)}`
   ).join("") || `<tr><td colspan="6" class="empty-row">لم تُضف أصناف بعد</td></tr>`;
 
   const paymentsRows = puDraftPayments.map((p,i)=>`
@@ -2721,12 +2789,12 @@ function renderPurchasesPage(){
       <td><button class="btn ghost" onclick="removeDraftPurchasePayment(${i})">إزالة</button></td></tr>`
   ).join("") || `<tr><td colspan="3" class="empty-row">لم تُضف طريقة دفع بعد</td></tr>`;
 
-  const invoicesRows = state.purchaseInvoices.filter(i=>i.id!==editingPurchaseInvoiceId).slice().sort((a,b)=>b.number-a.number).map(inv=>{
+  const invoicesRows = state.purchaseInvoices.filter(i=>i.id!==editingPurchaseInvoiceId).slice().sort(invNewestFirst).map(inv=>{
     const qty = inv.items.reduce((s,it)=>s+(Number(it.qty)||0),0);
     return `
     <tr><td><span class="invoice-badge">#${inv.number}</span></td><td>${fmtDate(inv.date)}</td><td>${esc(inv.seller||"-")}</td>
       <td>${fmtNum(qty)}</td><td>${fmt(inv.totalAmount)}</td><td>${esc(paymentsSummary(inv.payments))}</td>
-      <td><details><summary>عرض (${inv.items.length})</summary><ul>${inv.items.map(it=>`<li>${esc(it.catName)}${it.color?" — "+esc(it.color):""}: ${fmtNum(it.qty)} × ${fmtNum(it.price)} = ${fmtNum(it.total)}</li>`).join("")}</ul></details></td>
+      <td><details><summary>عرض (${inv.items.length})</summary><ul>${inv.items.map(it=>`<li>${esc(itemFullLabel(it))}${it.color?" — "+esc(it.color):""}: ${fmtNum(it.qty)} × ${fmtNum(it.price)} = ${fmtNum(it.total)}</li>`).join("")}</ul></details></td>
       <td style="display:flex;gap:6px;flex-wrap:wrap;"><button class="btn ghost" onclick="editPurchaseInvoice('${inv.id}')">تعديل</button><button class="btn ghost" onclick="printPurchaseInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost" onclick="confirmDeletePurchaseInvoice('${inv.id}')">حذف</button></td></tr>`;
   }).join("") || `<tr><td colspan="8" class="empty-row">لا توجد فواتير شراء بعد</td></tr>`;
 
@@ -2812,7 +2880,7 @@ function allSalesRecordsForDisplay(){
         zone: inv.zone, otherCityName: inv.otherCityName, otherZone: inv.otherZone,
         totalAmount: inv.totalAmount,
         payments: [], cardFeeApplied: false, cardFeeAmount: 0,
-        items: inv.items.map(it=>({catName:it.catName, color:it.color, price:it.price, qty:it.qty, total:it.total})),
+        items: inv.items.map(it=>({catId:it.catId, catName:it.catName, color:it.color, price:it.price, qty:it.qty, total:it.total})),
         source: "فاتورة مبدئية", statusLabel: "طلبية ملغية", isCancelled: true
       });
       return;
@@ -2823,7 +2891,7 @@ function allSalesRecordsForDisplay(){
       zone: inv.zone, otherCityName: inv.otherCityName, otherZone: inv.otherZone,
       totalAmount: soldItems.reduce((s,it)=>s+Math.round(it.price*it.soldQty*100)/100,0),
       payments: inv.payments||[], cardFeeApplied: inv.cardFeeApplied, cardFeeAmount: inv.cardFeeAmount,
-      items: soldItems.map(it=>({catName:it.catName, color:it.color, price:it.price, qty:it.soldQty, total:Math.round(it.price*it.soldQty*100)/100})),
+      items: soldItems.map(it=>({catId:it.catId, catName:it.catName, color:it.color, price:it.price, qty:it.soldQty, total:Math.round(it.price*it.soldQty*100)/100})),
       source: "فاتورة مبدئية", statusLabel: inv.status==="returned" ? "مرتجعة بالكامل" : (inv.returnedNote && inv.returnedNote.startsWith("مرتجع جزئي") ? "مرتجع جزئي" : null), isCancelled: false
     });
   });
@@ -2870,7 +2938,7 @@ function renderSalesPage(){
         <td>${esc(loc.city)}</td><td>${esc(loc.zone)}</td><td>${esc(loc.address)}</td>
         <td>${fmtNum(qty)}</td><td>${fmt(r.totalAmount)}</td><td>${esc(paymentsSummary(r.payments))}${r.cardFeeApplied?` <span class="tag">عمولة ${fmtNum(r.cardFeeAmount)}</span>`:""}</td>
         <td>${statusCell}</td>
-        <td><details><summary>عرض (${r.items.length})</summary><ul>${r.items.map(it=>`<li>${esc(it.catName)}${it.color?" — "+esc(it.color):""}: ${fmtNum(it.qty)} × ${fmtNum(it.price)} = ${fmtNum(it.total)}</li>`).join("")}</ul></details></td>
+        <td><details><summary>عرض (${r.items.length})</summary><ul>${r.items.map(it=>`<li>${esc(itemFullLabel(it))}${it.color?" — "+esc(it.color):""}: ${fmtNum(it.qty)} × ${fmtNum(it.price)} = ${fmtNum(it.total)}</li>`).join("")}</ul></details></td>
         <td style="display:flex;gap:6px;flex-wrap:wrap;">${editButtons}${cancelButton}<button class="btn ghost viewer-safe" onclick="printSalesRecord(${r.number}, '${r.cityGroup}')">🖨 طباعة</button></td></tr>`;
     }).join("") || `<tr><td colspan="11" class="empty-row">لا توجد فواتير في هذا التصنيف بعد</td></tr>`;
     return `<div class="table-wrap" style="max-height:500px;">
@@ -2915,7 +2983,7 @@ function addDraftPendingItem(){
   pdDraftItems.push({catId, catName:cat.name, color, price, qty, total: Math.round(price*qty*100)/100});
   render();
 }
-function removeDraftPendingItem(idx){ pdDraftItems.splice(idx,1); render(); }
+function removeDraftPendingItem(idx){ draftRowEdit=null; pdDraftItems.splice(idx,1); render(); }
 function savePendingInvoice(){
   if(!pdDraftItems.length){ alert("أضف صنفاً واحداً على الأقل"); return; }
   const date = document.getElementById("pd_date").value || todayStr();
@@ -3197,7 +3265,7 @@ function startResolvePending(id){
   if(inv.status==="shortage"){
     const check = checkPendingStockAvailability(inv.items);
     if(!check.ok){
-      const lines = check.details.filter(d=>!d.ok).map(d=>`${d.catName}${d.color?" ("+d.color+")":""}: مطلوب ${fmtNum(d.qty)} — متوفر ${fmtNum(d.available)}`);
+      const lines = check.details.filter(d=>!d.ok).map(d=>`${itemFullLabel(d)}${d.color?" ("+d.color+")":""}: مطلوب ${fmtNum(d.qty)} — متوفر ${fmtNum(d.available)}`);
       alert("لا يزال هناك نقص في المخزون، لا يمكن اعتماد الفاتورة كبيع بعد:\n" + lines.join("\n"));
       render();
       return;
@@ -3307,7 +3375,7 @@ function finalizePendingInvoice(){
   pending.cardFeeAmount = cardFeeAmount;
   pending.status = "resolved";
   pending.resolvedDate = todayStr();
-  const returnedItems = pending.items.filter(it=>it.qty>it.soldQty).map(it=>`${it.catName}${it.color?" ("+it.color+")":""}: أُرجع ${fmtNum(it.qty-it.soldQty)} من ${fmtNum(it.qty)}`);
+  const returnedItems = pending.items.filter(it=>it.qty>it.soldQty).map(it=>`${itemFullLabel(it)}${it.color?" ("+it.color+")":""}: أُرجع ${fmtNum(it.qty-it.soldQty)} من ${fmtNum(it.qty)}`);
   pending.returnedNote = returnedItems.length ? ("مرتجع جزئي: "+returnedItems.join("، ")) : "بيع كامل بدون مرتجع";
   const effectiveDeliveryPrice = (pending.courierResolution && pending.courierResolution.deliveryPriceFinal!==undefined && pending.courierResolution.deliveryPriceFinal!==null)
     ? pending.courierResolution.deliveryPriceFinal : pending.deliveryPrice;
@@ -3349,7 +3417,7 @@ function renderResolveScreen(){
         ? `<div class="hint-box hint-warn">⚠ جزء من الدفع بالبطاقة (${fmt(cardPortionPreview)}) — سيتم خصم عمولة 1% = ${fmt(feePreview)} تلقائياً</div>` : "";
 
       const itemsRows = resolveDraftItems.map((it,i)=>`
-        <tr><td>${esc(it.catName)}</td><td>${esc(it.color||"-")}</td><td>${fmtNum(it.price)}</td><td>${fmtNum(it.qty)}</td>
+        <tr><td>${esc(itemFullLabel(it))}</td><td>${esc(it.color||"-")}</td><td>${fmtNum(it.price)}</td><td>${fmtNum(it.qty)}</td>
           <td><input type="number" min="0" max="${it.qty}" step="1" style="width:70px;" value="${it.soldQty}" onchange="setResolveSoldQty(${i}, this.value)"></td>
           <td style="color:${it.qty-it.soldQty>0?'var(--danger)':'var(--muted)'};font-weight:${it.qty-it.soldQty>0?'700':'400'};">${fmtNum(it.qty-it.soldQty)}</td>
           <td>${fmtNum(it.price*it.soldQty)}</td></tr>`
@@ -3443,7 +3511,7 @@ function renderManualSettleScreen(){
   if(!inv){ manualSettleInvoiceId = null; return null; }
   {
       const cmsItemsRows = resolveDraftItems.map((it,i)=>`
-        <tr><td>${esc(it.catName)}</td><td>${esc(it.color||"-")}</td><td>${fmtNum(it.price)}</td><td>${fmtNum(it.qty)}</td>
+        <tr><td>${esc(itemFullLabel(it))}</td><td>${esc(it.color||"-")}</td><td>${fmtNum(it.price)}</td><td>${fmtNum(it.qty)}</td>
           <td><input type="number" min="0" max="${it.qty}" step="1" style="width:70px;" value="${it.soldQty}" onchange="setResolveSoldQty(${i}, this.value)"></td>
           <td>${fmtNum(it.price*it.soldQty)}</td></tr>`
       ).join("");
@@ -3538,11 +3606,10 @@ function renderPendingPage(){
   if(ms) return ms;
 
   const itemsRows = pdDraftItems.map((it,i)=>`
-    <tr><td>${esc(it.catName)}</td><td>${esc(it.color||"-")}</td><td>${fmtNum(it.price)}</td><td>${fmtNum(it.qty)}</td><td>${fmtNum(it.total)}</td>
-      <td><button class="btn ghost" onclick="removeDraftPendingItem(${i})">إزالة</button></td></tr>`
+    ${draftRowHtml('pd', it, i)}`
   ).join("") || `<tr><td colspan="6" class="empty-row">لم تُضف أصناف بعد</td></tr>`;
 
-  const pendingList = state.pendingInvoices.filter(i=>(i.status==="pending"||i.status==="shortage") && i.deliveryStage==="pending").slice().sort((a,b)=>b.number-a.number);
+  const pendingList = state.pendingInvoices.filter(i=>(i.status==="pending"||i.status==="shortage") && i.deliveryStage==="pending").slice().sort(invNewestFirst);
 
   const buildPendingRows = (list) => list.map(inv=>{
     const qty = inv.items.reduce((s,it)=>s+(Number(it.qty)||0),0);
@@ -3551,7 +3618,7 @@ function renderPendingPage(){
     const itemsHtml = inv.items.map(it=>{
       const d = check ? check.details.find(x=>x.catId===it.catId && x.color===it.color) : null;
       const short = d && !d.ok;
-      return `<li style="${short?'color:var(--danger);font-weight:700;':''}">${esc(it.catName)}${it.color?" — "+esc(it.color):""}: ${fmtNum(it.qty)} × ${fmtNum(it.price)} = ${fmtNum(it.total)}${short?` — ⚠ مطلوب ${fmtNum(d.qty)} / متوفر ${fmtNum(d.available)}`:""}</li>`;
+      return `<li style="${short?'color:var(--danger);font-weight:700;':''}">${esc(itemFullLabel(it))}${it.color?" — "+esc(it.color):""}: ${fmtNum(it.qty)} × ${fmtNum(it.price)} = ${fmtNum(it.total)}${short?` — ⚠ مطلوب ${fmtNum(d.qty)} / متوفر ${fmtNum(d.available)}`:""}</li>`;
     }).join("");
     const actionBtn = inv.status==="shortage"
       ? `<button class="btn gold" onclick="startResolvePending('${inv.id}')">🔄 تحقق من التوفر</button>`
@@ -3656,7 +3723,7 @@ function renderInDeliveryPage(){
   const rs = renderResolveScreen();
   if(rs) return rs;
 
-  const inDeliveryList = state.pendingInvoices.filter(i=>(i.status==="pending"||i.status==="shortage") && i.deliveryStage==="in_delivery").slice().sort((a,b)=>b.number-a.number);
+  const inDeliveryList = state.pendingInvoices.filter(i=>(i.status==="pending"||i.status==="shortage") && i.deliveryStage==="in_delivery").slice().sort(invNewestFirst);
 
   const buildRows = (list, showCourierName) => list.map(inv=>{
     const qty = inv.items.reduce((s,it)=>s+(Number(it.qty)||0),0);
@@ -3712,7 +3779,7 @@ function renderDeliveredPage(){
   const rs = renderResolveScreen();
   if(rs) return rs;
 
-  const deliveredList = state.pendingInvoices.filter(i=>(i.status==="pending"||i.status==="shortage") && i.deliveryStage==="delivered").slice().sort((a,b)=>b.number-a.number);
+  const deliveredList = state.pendingInvoices.filter(i=>(i.status==="pending"||i.status==="shortage") && i.deliveryStage==="delivered").slice().sort(invNewestFirst);
 
   const buildRows = (list, showCourierName) => list.map(inv=>{
     const cr = inv.courierResolution;
@@ -3818,7 +3885,7 @@ function monthlyProfitsData(){
 }
 function renderMonthlyProfits(){
   const map = monthlyProfitsData();
-  const months = Object.keys(map).sort();
+  const months = Object.keys(map).sort().reverse();
   const totalProfit = months.reduce((s,m)=>s+map[m].profit,0);
   const totalSales = months.reduce((s,m)=>s+map[m].sales,0);
   const totalDelivery = months.reduce((s,m)=>s+map[m].delivery,0);
@@ -4220,8 +4287,8 @@ function renderDelivery(){
   const total = deliveryTotal();
   const byMonth = {};
   acc.entries.forEach(e=>{ const m=(e.date||"").slice(0,7)||"غير محدد"; byMonth[m]=(byMonth[m]||0)+Number(e.amount||0); });
-  const monthRows = Object.keys(byMonth).sort().map(m=>`<tr><td>${m}</td><td>${fmt(byMonth[m])}</td></tr>`).join("") || `<tr><td colspan="2" class="empty-row">لا توجد عمليات جديدة هذه الجلسة</td></tr>`;
-  const rows = acc.entries.map((e,i)=>`
+  const monthRows = Object.keys(byMonth).sort().reverse().map(m=>`<tr><td>${m}</td><td>${fmt(byMonth[m])}</td></tr>`).join("") || `<tr><td colspan="2" class="empty-row">لا توجد عمليات جديدة هذه الجلسة</td></tr>`;
+  const rows = newestFirstIdx(acc.entries).map(({e,i})=>`
     <tr><td>${fmtDate(e.date)}</td><td>${e.invoiceNumber ? `<span class="invoice-badge">${cityGroupLabel(e.cityGroup||"tripoli")} #${e.invoiceNumber}</span>` : `<span class="tag">يدوي</span>`}</td><td>${fmt(e.amount)}</td>
     <td><span class="tag ${accountTagClass(e.account)}">${ACCOUNT_LABELS[e.account||'cash']}</span></td>
     <td><button class="btn ghost" onclick="deleteSimpleEntry('delivery','entries',${i})">حذف</button></td></tr>`
@@ -4292,7 +4359,7 @@ function deleteSimpleEntry(accKey, listKey, idx){ state.accounts[accKey][listKey
 function renderExpenses(){
   const acc = state.accounts.expenses;
   const total = expensesTotal();
-  const rows = acc.entries.map((e,i)=>`
+  const rows = newestFirstIdx(acc.entries).map(({e,i})=>`
     <tr><td>${fmtDate(e.date)}</td><td>${esc(e.type||"-")}</td><td>${fmt(e.amount)}</td>
     <td><span class="tag ${accountTagClass(e.account)}">${ACCOUNT_LABELS[e.account||'cash']}</span></td>
     <td><button class="btn ghost" onclick="deleteSimpleEntry('expenses','entries',${i})">حذف</button></td></tr>`
@@ -4332,12 +4399,12 @@ function addExpense(){
 function renderCashWithdrawn(){
   const c = cashWithdrawnRemaining();
   const acc = state.accounts.cashWithdrawn;
-  const wRows = acc.withdrawals.map((e,i)=>`
+  const wRows = newestFirstIdx(acc.withdrawals).map(({e,i})=>`
     <tr><td>${fmtDate(e.date)}</td><td>${fmt(e.amount)}</td><td>${esc(e.notes||"-")}</td>
     <td><span class="tag ${accountTagClass(e.account)}">${ACCOUNT_LABELS[e.account||'cash']}</span></td>
     <td><button class="btn ghost" onclick="deleteSimpleEntry('cashWithdrawn','withdrawals',${i})">حذف</button></td></tr>`
   ).join("") || `<tr><td colspan="5" class="empty-row">لا توجد مسحوبات جديدة</td></tr>`;
-  const rRows = acc.repayments.map((e,i)=>`
+  const rRows = newestFirstIdx(acc.repayments).map(({e,i})=>`
     <tr><td>${fmtDate(e.date)}</td><td>${fmt(e.amount)}</td><td>${esc(e.notes||"-")}</td>
     <td><span class="tag ${accountTagClass(e.account)}">${ACCOUNT_LABELS[e.account||'cash']}</span></td>
     <td><button class="btn ghost" onclick="deleteSimpleEntry('cashWithdrawn','repayments',${i})">حذف</button></td></tr>`
@@ -4346,7 +4413,7 @@ function renderCashWithdrawn(){
   const monthMap = {};
   acc.withdrawals.forEach(e=>{ const m=(e.date||"").slice(0,7)||"غير محدد"; if(!monthMap[m]) monthMap[m]={withdrawn:0,repaid:0}; monthMap[m].withdrawn += Number(e.amount||0); });
   acc.repayments.forEach(e=>{ const m=(e.date||"").slice(0,7)||"غير محدد"; if(!monthMap[m]) monthMap[m]={withdrawn:0,repaid:0}; monthMap[m].repaid += Number(e.amount||0); });
-  const monthRows = Object.keys(monthMap).sort().map(m=>`
+  const monthRows = Object.keys(monthMap).sort().reverse().map(m=>`
     <tr><td>${monthLabel(m)}</td><td>${fmt(monthMap[m].withdrawn)}</td><td>${fmt(monthMap[m].repaid)}</td></tr>`
   ).join("") || `<tr><td colspan="3" class="empty-row">لا توجد عمليات جديدة هذه الجلسة</td></tr>`;
 
@@ -4497,7 +4564,7 @@ function buildCourierInvoicesData(){
     courierResolution: inv.courierResolution,
     nonReceiptReason: inv.nonReceiptReason,
     totalAmount: inv.totalAmount,
-    items: inv.items.map(it=>({catId:it.catId, catName:it.catName, color:it.color, price:it.price, qty:it.qty}))
+    items: inv.items.map(it=>({catId:it.catId, catName:it.catName, catLabel:itemFullLabel(it), color:it.color, price:it.price, qty:it.qty}))
   }));
   return {
     invoices,
@@ -5048,7 +5115,7 @@ function renderCustomersPage(){
       </div>`;
   }
   const rows = results.map(inv=>{
-    const items = inv.items.map(it=>`${esc(it.catName)}${it.color?" ("+esc(it.color)+")":""}: ${fmtNum(it.status==='pending'?it.qty:(it.soldQty||0))}`).join("، ");
+    const items = inv.items.map(it=>`${esc(itemFullLabel(it))}${it.color?" ("+esc(it.color)+")":""}: ${fmtNum(it.status==='pending'?it.qty:(it.soldQty||0))}`).join("، ");
     return `<tr><td><span class="invoice-badge">${cityGroupLabel(inv.cityGroup)} #${inv.number}</span></td><td>${fmtDate(inv.resolvedDate||inv.date)}</td>
       <td>${esc(inv.phone1||"-")}${inv.phone2?" / "+esc(inv.phone2):""}</td><td>${esc(inv.city||"-")}</td>
       <td>${statusTag(inv.status)}</td><td>${fmt(inv.totalAmount)}</td>
@@ -5096,7 +5163,7 @@ function exportToExcel(){
 
     const purRows = [];
     state.purchaseInvoices.forEach(inv=> inv.items.forEach(it=> purRows.push({
-      "رقم الفاتورة": inv.number, التاريخ: inv.date, البائع: inv.seller||"", الصنف: it.catName, اللون: it.color||"",
+      "رقم الفاتورة": inv.number, التاريخ: inv.date, البائع: inv.seller||"", المنتج: itemFamilyOf(it), التصنيف: itemSubOf(it), الصنف: it.catName, اللون: it.color||"",
       السعر: it.price, العدد: it.qty, الإجمالي: it.total, "طريقة الدفع": paymentsSummary(inv.payments)
     })));
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(purRows.length?purRows:[{ملاحظة:"لا توجد فواتير شراء بعد"}]), "فواتير الشراء");
@@ -5104,7 +5171,7 @@ function exportToExcel(){
     const salRows = [];
     allSalesRecordsForDisplay().forEach(inv=> inv.items.forEach(it=> salRows.push({
       "رقم الفاتورة": inv.number, "تصنيف الفاتورة": cityGroupLabel(inv.cityGroup), التاريخ: inv.date, المصدر: inv.source, الحالة: inv.statusLabel||"مكتملة",
-      الصنف: it.catName, اللون: it.color||"", السعر: it.price, العدد: it.qty, الإجمالي: it.total, "الهاتف 1": inv.phone1||"", "الهاتف 2": inv.phone2||"", العنوان: inv.city||"",
+      المنتج: itemFamilyOf(it), التصنيف: itemSubOf(it), الصنف: it.catName, اللون: it.color||"", السعر: it.price, العدد: it.qty, الإجمالي: it.total, "الهاتف 1": inv.phone1||"", "الهاتف 2": inv.phone2||"", العنوان: inv.city||"",
       "طريقة الدفع": paymentsSummary(inv.payments), "عمولة بطاقة": inv.cardFeeApplied ? inv.cardFeeAmount : 0
     })));
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(salRows.length?salRows:[{ملاحظة:"لا توجد فواتير بيع بعد"}]), "فواتير البيع");
@@ -5112,7 +5179,7 @@ function exportToExcel(){
     const pendRows = [];
     state.pendingInvoices.forEach(inv=> inv.items.forEach(it=> pendRows.push({
       "رقم الفاتورة": inv.number, "تصنيف الفاتورة": cityGroupLabel(inv.cityGroup), الحالة: inv.status==='pending'?'معلقة':(inv.status==='resolved'?'مؤكدة (بيع)':'مرتجعة بالكامل'),
-      التاريخ: inv.date, الصنف: it.catName, اللون: it.color||"", السعر: it.price, "العدد الأصلي": it.qty, "المُباع فعلياً": it.soldQty===null||it.soldQty===undefined?"":it.soldQty,
+      التاريخ: inv.date, المنتج: itemFamilyOf(it), التصنيف: itemSubOf(it), الصنف: it.catName, اللون: it.color||"", السعر: it.price, "العدد الأصلي": it.qty, "المُباع فعلياً": it.soldQty===null||it.soldQty===undefined?"":it.soldQty,
       "الهاتف 1": inv.phone1||"", "الهاتف 2": inv.phone2||"", العنوان: inv.city||"", المنطقة: inv.zone||"", "سعر التوصيل": inv.deliveryPrice||0, ملاحظة: inv.returnedNote||""
     })));
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(pendRows.length?pendRows:[{ملاحظة:"لا توجد فواتير مبدئية بعد"}]), "فواتير مبدئية");
