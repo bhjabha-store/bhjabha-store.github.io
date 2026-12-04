@@ -151,6 +151,16 @@ function sortColorsCanonical(names){
     return a.localeCompare(b);
   });
 }
+/* ترتيب الألوان القادم من كتالوج الألوان في المنظومة (يُنشر مع كل صنف) */
+function sortItemColors(item, names){
+  const order = Array.isArray(item && item.colorOrder) ? item.colorOrder : null;
+  if(!order) return sortColorsCanonical(names);
+  const idx = new Map(order.map((c,i)=>[c,i]));
+  return names.slice().sort((a,b)=>{
+    const ia = idx.has(a)?idx.get(a):999999, ib = idx.has(b)?idx.get(b):999999;
+    return ia!==ib ? ia-ib : a.localeCompare(b);
+  });
+}
 function esc(s){ return (s||"").toString().replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
 function fmt(n){ return Number(n||0).toLocaleString("en-US",{maximumFractionDigits:2}); }
 
@@ -235,7 +245,7 @@ function renderItemCard(item){
   if(outOfStock){
     body = `<div class="out-of-stock">نفدت الكمية حالياً</div>`;
   } else if(hasColors){
-    const colorOpts = sortColorsCanonical(Object.keys(item.colors)).map(c=>{
+    const colorOpts = sortItemColors(item, Object.keys(item.colors)).map(c=>{
       const q = item.colors[c];
       const lastPieceTag = q===1 ? " — آخر قطعة!" : "";
       return `<option value="${esc(c)}">${esc(c)}${lastPieceTag}</option>`;
