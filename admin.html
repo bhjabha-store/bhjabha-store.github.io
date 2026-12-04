@@ -288,15 +288,35 @@ const CATS_RAW = [
 const ACCOUNT_LABELS = { cash:"كاش", card:"بطاقة مصرفية", transfers:"حوالات" };
 
 const COLOR_ORDER = ["أسود", "أبيض ثلجي", "أبيض", "اوف وايت", "سكري", "سكري داكن", "أزرق كحلي داكن", "أزرق كحلي 1", "أزرق كحلي 2", "ازرق حبري", "أزرق سحابي داكن", "أزرق سحابي", "أزرق ملكي", "أزرق نيلي", "سماوي", "سماوي هافت", "أخضر بترولي", "أخضر بترولي ناصع", "زيتوني داكن", "زيتوني جيشي", "زيتي", "تركوازي داكن", "تركوازي", "تيفاني", "فستقي", "فسفوري", "زرعي", "أحمر دم غزال داكن", "أحمر دم غزال", "عنابي داكن", "عنابي", "حني داكن", "وقيدي", "وردي داكن", "وردي درجة متوسطة", "وردي هافت", "وردي هافت1", "موف داكن", "موف", "موف حلو", "موف هادي", "موف غريب", "بنفسجي", "قهوي داكن  كحلي", "قهوي داكن 1", "قهوي داكن 2", "قهوي", "قهوي حلو1", "قهوي حلو2", "كاكاوي", "كابتشينو", "قرفي", "قرفي هافت", "بيج داكن بزاري", "بيج غامق", "بيج هافت", "بيج رملي", "بيج رملي1", "رصاصي داكن  كحلي", "رصاصي داكن", "رصاصي داكن غونتشي", "رصاصي درجة متوسط1", "رصاصي درجة متوسط2", "رصاصي درجة متوسط3", "رصاصي درجة متوسط4", "رصاصي هافت", "درجات محيرة", "أزرق كحلي", "وردي هافت2", "أزرق حبري", "أزرق سحابي2", "أخضر زيتوني داكن", "أخضر زيتوني", "موف داكن جدا", "رصاصي داكن كحلي"];
+function colorCatalog(){
+  try{ if(typeof state!=="undefined" && state && Array.isArray(state.colorCatalog) && state.colorCatalog.length) return state.colorCatalog; }catch(e){}
+  return COLOR_ORDER;
+}
 function sortColorsCanonical(names){
+  const idx = new Map(); colorCatalog().forEach((c,i)=>{ if(!idx.has(c)) idx.set(c,i); });
   return names.slice().sort((a,b)=>{
-    let ia = COLOR_ORDER.indexOf(a); if(ia<0) ia = 999;
-    let ib = COLOR_ORDER.indexOf(b); if(ib<0) ib = 999;
+    const ia = idx.has(a) ? idx.get(a) : 999999;
+    const ib = idx.has(b) ? idx.get(b) : 999999;
     if(ia!==ib) return ia-ib;
     return a.localeCompare(b);
   });
 }
-function colorDatalistOptions(){ return COLOR_ORDER.map(c=>`<option value="${esc(c)}">`).join(""); }
+function colorDatalistOptions(){ return colorCatalog().map(c=>`<option value="${esc(c)}">`).join(""); }
+/* قائمة اختيار لون واحدة تُستخدم في كل مكان — مصدرها كتالوج الألوان وبنفس ترتيبه */
+function colorCatalogSelectOptions(selected, cat, emptyLabel){
+  const names = colorCatalog();
+  let html = emptyLabel===null ? "" : `<option value="">${esc(emptyLabel||"اختر اللون...")}</option>`;
+  html += names.map(col=>{
+    const q = cat && cat.colors && cat.colors[col]!==undefined ? ` (${fmtNum(cat.colors[col])})` : "";
+    return `<option value="${esc(col)}" ${selected===col?'selected':''}>${esc(col)}${q}</option>`;
+  }).join("");
+  return html;
+}
+function ensureColorInCatalog(name){
+  if(!name) return;
+  if(!Array.isArray(state.colorCatalog)) state.colorCatalog = COLOR_ORDER.slice();
+  if(!state.colorCatalog.includes(name)) state.colorCatalog.push(name);
+}
 function saleColorSelectOptions(catId){
   const cat = state.categories.find(c=>c.id===catId);
   let opts = `<option value="">بدون لون</option>`;
@@ -401,7 +421,9 @@ function defaultState(){
     _v20RepsCompanies: true,
     _v21OtherZone: true,
     _v22CancelReturn: true,
-    _v23NonReceipt: true
+    _v23NonReceipt: true,
+    _v25ColorCatalog: true,
+    colorCatalog: COLOR_ORDER.slice()
   };
 }
 function generateBarcode(){
@@ -965,6 +987,22 @@ async function finishLoadState(){
       if(inv.nonReceiptReason===undefined) inv.nonReceiptReason = "";
     });
     state._v23NonReceipt = true;
+  }
+  if(!state._v25ColorCatalog){
+    const base = Array.isArray(state.colorCatalog) && state.colorCatalog.length ? state.colorCatalog.slice() : COLOR_ORDER.slice();
+    const seen = new Set(base);
+    const extra = new Set();
+    const addName = n=>{ if(typeof n==="string" && n.trim() && !seen.has(n)) extra.add(n); };
+    (state.categories||[]).forEach(c=>{
+      if(c.colors) Object.keys(c.colors).forEach(addName);
+      if(c.colorBarcodes) Object.keys(c.colorBarcodes).forEach(addName);
+      if(c.onlineColorImages) Object.keys(c.onlineColorImages).forEach(addName);
+    });
+    ["purchaseInvoices","salesInvoices","pendingInvoices"].forEach(k=>{
+      (state[k]||[]).forEach(inv=>(inv.items||[]).forEach(it=>addName(it.color)));
+    });
+    state.colorCatalog = base.concat(Array.from(extra).sort((a,b)=>a.localeCompare(b)));
+    state._v25ColorCatalog = true;
   }
   if(!state.nextBarcodeSeq) state.nextBarcodeSeq = 1;
   if(!state.barcodeIndex) state.barcodeIndex = {};
@@ -1964,7 +2002,7 @@ function renderProducts(){
       <div class="field" style="max-width:280px;">
         <select class="viewer-safe" onchange="searchProductsByColor(this.value)">
           <option value="">اختر لوناً من القائمة...</option>
-          ${sortColorsCanonical(COLOR_ORDER).map(c=>`<option value="${esc(c)}" ${colorSearchTerm===c?'selected':''}>${esc(c)}</option>`).join("")}
+          ${colorCatalog().map(c=>`<option value="${esc(c)}" ${colorSearchTerm===c?'selected':''}>${esc(c)}</option>`).join("")}
         </select>
       </div>
     </div>
@@ -2127,6 +2165,155 @@ async function deleteItem(id){
 let xferFromCat = "", xferFromColor = "", xferToCat = "", xferToColor = "";
 function onXferFromCatChange(catId){ xferFromCat = catId; xferFromColor = ""; render(); }
 function onXferToCatChange(catId){ xferToCat = catId; xferToColor = ""; render(); }
+
+/* ==================== COLOR CATALOG (v25) ==================== */
+let colorAuditResult = null;
+function colorUsageCount(name){
+  let n = 0;
+  state.categories.forEach(c=>{ if(c.colors && c.colors[name]!==undefined) n++; });
+  ["purchaseInvoices","salesInvoices","pendingInvoices"].forEach(k=>{
+    (state[k]||[]).forEach(inv=>(inv.items||[]).forEach(it=>{ if(it.color===name) n++; }));
+  });
+  return n;
+}
+function normColorName(v){ return String(v||"").replace(/\s+/g," ").trim(); }
+function allOnlineCatIds(){ return state.categories.filter(c=>c.onlineEnabled).map(c=>c.id); }
+function colorCatalogSectionHtml(){
+  const list = colorCatalog();
+  const rows = list.map((name,i)=>{
+    const used = colorUsageCount(name);
+    return `<tr>
+      <td style="width:42px;"><input type="number" min="1" max="${list.length}" value="${i+1}" style="width:54px;" onchange="moveColorTo(${i}, this.value)"></td>
+      <td><input type="text" value="${esc(name)}" style="min-width:140px;" onchange="renameColorCatalog(${i}, this.value)"></td>
+      <td style="font-size:11.5px;color:var(--muted);">${used?`مستخدم ${fmtNum(used)}×`:"غير مستخدم"}</td>
+      <td style="white-space:nowrap;">
+        <button class="btn ghost" onclick="moveColorStep(${i},-1)" ${i===0?'disabled':''}>▲</button>
+        <button class="btn ghost" onclick="moveColorStep(${i},1)" ${i===list.length-1?'disabled':''}>▼</button>
+        <button class="btn ghost" onclick="deleteColorCatalog(${i})">🗑</button>
+      </td></tr>`;
+  }).join("");
+  const audit = colorAuditResult ? `<div class="hint-box ${colorAuditResult.ok?'':'hint-warn'}" style="margin-top:10px;white-space:pre-line;">${esc(colorAuditResult.text)}</div>` +
+    (colorAuditResult.missing && colorAuditResult.missing.length ? `<button class="btn gold" style="margin-top:8px;" onclick="fixColorCatalogMissing()">➕ أضف الألوان الناقصة للكتالوج</button>`:"") : "";
+  return `<div class="section">
+    <div class="section-title">🎨 كتالوج الألوان (${fmtNum(list.length)} لون)</div>
+    <div class="section-hint">هذه القائمة هي المصدر الوحيد للألوان وترتيبها في كل المنظومة (المشتريات، الفواتير، النقل، المتجر). عند إضافة لون لصنف يُختار من هنا. تغيير اسم لون يُحدَّث تلقائياً في كل الأصناف والفواتير. غيّر الترتيب بالأسهم أو بكتابة رقم الموضع.</div>
+    <div class="form-row">
+      <div class="field"><input type="text" id="newColorName" placeholder="اسم لون جديد"></div>
+      <button class="btn" onclick="addColorCatalog()">➕ إضافة لون</button>
+      <button class="btn gold" onclick="runColorAudit()">🔍 فحص الألوان</button>
+    </div>
+    ${audit}
+    <div style="max-height:420px;overflow:auto;margin-top:10px;"><table><thead><tr><th>#</th><th>اللون</th><th>الاستخدام</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+  </div>`;
+}
+async function afterColorCatalogChange(msg, republish){
+  _catTotalsCache = {};
+  if(msg) logActivity(msg);
+  colorAuditResult = null;
+  await saveState();
+  render();
+  if(republish) await autoRepublishIfNeeded(allOnlineCatIds());
+}
+async function addColorCatalog(){
+  const el = document.getElementById("newColorName");
+  const name = normColorName(el && el.value);
+  if(!name){ alert("اكتب اسم اللون"); return; }
+  if(colorCatalog().includes(name)){ alert("هذا اللون موجود مسبقاً في الكتالوج"); return; }
+  ensureColorInCatalog(name);
+  await afterColorCatalogChange(`إضافة لون "${name}" إلى كتالوج الألوان`, false);
+}
+async function moveColorStep(i, d){
+  const list = state.colorCatalog; const j = i+d;
+  if(j<0 || j>=list.length) return;
+  const t = list[i]; list[i] = list[j]; list[j] = t;
+  await afterColorCatalogChange("", true);
+}
+async function moveColorTo(i, pos){
+  const list = state.colorCatalog;
+  let p = parseInt(pos,10);
+  if(!p || p<1) p = 1; if(p>list.length) p = list.length;
+  const [x] = list.splice(i,1); list.splice(p-1,0,x);
+  await afterColorCatalogChange("", true);
+}
+function renameColorEverywhere(oldN, newN){
+  state.categories.forEach(c=>{
+    if(c.colors && c.colors[oldN]!==undefined){ c.colors[newN] = (c.colors[newN]||0) + c.colors[oldN]; delete c.colors[oldN]; }
+    if(c.colorBarcodes && c.colorBarcodes[oldN]!==undefined){ if(!c.colorBarcodes[newN]) c.colorBarcodes[newN] = c.colorBarcodes[oldN]; delete c.colorBarcodes[oldN]; }
+    if(c.onlineColorImages && c.onlineColorImages[oldN]!==undefined){ if(!c.onlineColorImages[newN]) c.onlineColorImages[newN] = c.onlineColorImages[oldN]; delete c.onlineColorImages[oldN]; }
+  });
+  Object.keys(state.barcodeIndex||{}).forEach(code=>{ const e = state.barcodeIndex[code]; if(e && e.color===oldN) e.color = newN; });
+  const fixItems = arr=>(arr||[]).forEach(it=>{ if(it && it.color===oldN) it.color = newN; });
+  ["purchaseInvoices","salesInvoices","pendingInvoices"].forEach(k=>(state[k]||[]).forEach(inv=>fixItems(inv.items)));
+  [puDraftItems, suDraftItems, pdDraftItems, resolveDraftItems].forEach(fixItems);
+  if(xferFromColor===oldN) xferFromColor = newN;
+  if(xferToColor===oldN) xferToColor = newN;
+  if(colorSearchTerm===oldN) colorSearchTerm = newN;
+}
+async function renameColorCatalog(i, val){
+  const oldN = state.colorCatalog[i];
+  const newN = normColorName(val);
+  if(!newN || newN===oldN){ render(); return; }
+  if(state.colorCatalog.includes(newN)){ alert("يوجد لون بنفس هذا الاسم في الكتالوج. اختر اسماً مختلفاً."); render(); return; }
+  const used = colorUsageCount(oldN);
+  if(!(await showCustomConfirm(`تغيير اسم اللون "${oldN}" إلى "${newN}"؟\nسيتم تحديثه في ${fmtNum(used)} موضع (الأصناف والفواتير) مع الحفاظ على الكميات والباركود.`))){ render(); return; }
+  state.colorCatalog[i] = newN;
+  renameColorEverywhere(oldN, newN);
+  await afterColorCatalogChange(`تغيير اسم لون "${oldN}" إلى "${newN}"`, true);
+}
+async function deleteColorCatalog(i){
+  const name = state.colorCatalog[i];
+  const used = colorUsageCount(name);
+  if(used>0){ alert(`لا يمكن حذف "${name}" لأنه مستخدم في ${fmtNum(used)} موضع (أصناف/فواتير). غيّر اسمه بدل حذفه إن أردت.`); return; }
+  if(!(await showCustomConfirm(`حذف اللون "${name}" من الكتالوج؟`))) return;
+  state.colorCatalog.splice(i,1);
+  await afterColorCatalogChange(`حذف لون "${name}" من الكتالوج`, false);
+}
+function collectUsedColorNames(){
+  const set = new Set();
+  state.categories.forEach(c=>{ if(c.colors) Object.keys(c.colors).forEach(n=>set.add(n)); });
+  ["purchaseInvoices","salesInvoices","pendingInvoices"].forEach(k=>(state[k]||[]).forEach(inv=>(inv.items||[]).forEach(it=>{ if(it.color) set.add(it.color); })));
+  return set;
+}
+function computeColorAudit(){
+  const lines = []; let ok = true; const cat = colorCatalog();
+  const idx = new Map(); const dups = [];
+  cat.forEach((n,i)=>{ if(idx.has(n)) dups.push(n); else idx.set(n,i); });
+  if(dups.length){ ok=false; lines.push(`❌ أسماء مكررة في الكتالوج: ${dups.join("، ")}`); } else lines.push(`✅ الكتالوج بلا تكرار (${cat.length} لون)`);
+  const used = Array.from(collectUsedColorNames());
+  const missing = used.filter(n=>!idx.has(n));
+  if(missing.length){ ok=false; lines.push(`❌ ألوان مستخدمة وغير موجودة في الكتالوج: ${missing.join("، ")}`); } else lines.push(`✅ كل الألوان المستخدمة (${used.length}) موجودة في الكتالوج`);
+  let orderBad = 0, dropBad = 0, xferBad = 0, bcBad = 0, tot = 0;
+  state.categories.forEach(c=>{
+    if(!c.colors) return; tot++;
+    const names = sortColorsCanonical(Object.keys(c.colors));
+    for(let k=1;k<names.length;k++){ const a=idx.has(names[k-1])?idx.get(names[k-1]):1e9, b=idx.has(names[k])?idx.get(names[k]):1e9; if(a>b){ orderBad++; break; } }
+    const vals = h=>(h.match(/value="([^"]*)"/g)||[]).map(x=>x.slice(7,-1)).filter(v=>v!=="");
+    const exp = names.map(n=>esc(n));
+    if(JSON.stringify(vals(saleColorSelectOptions(c.id)))!==JSON.stringify(exp)) dropBad++;
+    const srcOpts = vals(sortColorsCanonical(Object.keys(c.colors)).map(col=>`<option value="${esc(col)}">`).join(""));
+    if(JSON.stringify(srcOpts)!==JSON.stringify(exp)) xferBad++;
+    const dstOpts = vals(colorCatalogSelectOptions("", c, "x"));
+    if(JSON.stringify(dstOpts)!==JSON.stringify(cat.map(n=>esc(n)))) xferBad++;
+    if(c.colorBarcodes) Object.keys(c.colorBarcodes).forEach(col=>{ const e = state.barcodeIndex[c.colorBarcodes[col]]; if(!e || e.catId!==c.id || e.color!==col) bcBad++; });
+  });
+  lines.push(orderBad ? `❌ أصناف ترتيب ألوانها لا يطابق الكتالوج: ${orderBad}` : `✅ ترتيب الألوان في كل الأصناف (${tot} صنف) مطابق للكتالوج`);
+  lines.push(dropBad ? `❌ قوائم اختيار اللون في الفواتير غير مطابقة في ${dropBad} صنف` : `✅ قوائم اللون في فواتير المبيعات/المبدئية تعرض كل ألوان الصنف بنفس الترتيب`);
+  lines.push(xferBad ? `❌ قوائم النقل/المشتريات غير مطابقة (${xferBad})` : `✅ قوائم النقل بين الأصناف والمشتريات تعرض كامل الكتالوج بنفس الترتيب`);
+  lines.push(bcBad ? `❌ باركودات ألوان غير متسقة: ${bcBad}` : `✅ باركودات الألوان متسقة`);
+  let pubBad = 0;
+  try{ buildPublicCatalogData().forEach(it=>{ if(it.colors){ const exp = sortColorsCanonical(Object.keys(it.colors)); if(JSON.stringify(it.colorOrder)!==JSON.stringify(exp)) pubBad++; } }); }catch(e){ pubBad++; }
+  lines.push(pubBad ? `❌ ترتيب الألوان المنشور للمتجر غير مطابق (${pubBad})` : `✅ ترتيب الألوان المنشور للمتجر مطابق للكتالوج`);
+  if(lines.some(l=>l.startsWith("❌"))) ok = false;
+  return {ok, missing, text: lines.join("\n") + (ok ? "\n\n✔ النتيجة: كل الفحوصات سليمة" : "\n\n⚠ توجد ملاحظات أعلاه")};
+}
+function runColorAudit(){ colorAuditResult = computeColorAudit(); render(); }
+async function fixColorCatalogMissing(){
+  const used = Array.from(collectUsedColorNames()).filter(n=>!colorCatalog().includes(n)).sort((a,b)=>a.localeCompare(b));
+  used.forEach(ensureColorInCatalog);
+  await afterColorCatalogChange(`إضافة ${used.length} لون ناقص إلى الكتالوج`, true);
+  colorAuditResult = computeColorAudit(); render();
+}
+
 async function executeQuantityTransfer(){
   const fromId = document.getElementById("xfer_from_cat").value;
   const toId = document.getElementById("xfer_to_cat").value;
@@ -2153,7 +2340,14 @@ async function executeQuantityTransfer(){
 
   const fromLabel = `${catFullLabel(fromCat)}${fromColor?" ("+fromColor+")":""}`;
   const toLabel = `${catFullLabel(toCat)}${toColor?" ("+toColor+")":""}`;
-  if(!(await showCustomConfirm(`نقل ${fmtNum(qty)} قطعة من "${fromLabel}" إلى "${toLabel}"؟`))) return;
+  // Destination that never tracked colors but already holds stock: that stock stays un-colored
+  // (the color map will only contain the transferred pieces) — warn explicitly instead of hiding it.
+  let uncoloredWarn = "";
+  if(toColor && !toCat.colors){
+    const existing = catTotals(toCat).stock;
+    if(existing>0) uncoloredWarn = `\n\n⚠ الصنف الوجهة فيه ${fmtNum(existing)} قطعة غير موزعة على ألوان؛ ستبقى بدون لون، وستظهر الألوان فقط للقطع المنقولة.`;
+  }
+  if(!(await showCustomConfirm(`نقل ${fmtNum(qty)} قطعة من "${fromLabel}" إلى "${toLabel}"؟${uncoloredWarn}`))) return;
 
   if(fromCat.colors){ fromCat.colors[fromColor] = Math.max(0, (fromCat.colors[fromColor]||0) - qty); }
   fromCat.base.purchaseQty = (fromCat.base.purchaseQty||0) - qty;
@@ -2163,6 +2357,7 @@ async function executeQuantityTransfer(){
     // never tracked colors before (colors is null/undefined), rather than dumping
     // the quantity into aggregate stock and losing the color breakdown.
     if(!toCat.colors) toCat.colors = {};
+    ensureColorInCatalog(toColor);
     if(!(toColor in toCat.colors)) ensureBarcodeForItem(toCat.id, toColor);
     toCat.colors[toColor] = (toCat.colors[toColor]||0) + qty;
   }
@@ -2170,8 +2365,9 @@ async function executeQuantityTransfer(){
 
   _catTotalsCache = {}; // invalidate immediately — catTotals() below must reflect the mutation just made, not a stale cache from the page that was already on screen
 
-  const afterFrom = fromCat.colors ? fromCat.colors[fromColor] : catTotals(fromCat).stock;
-  const afterTo = toCat.colors ? toCat.colors[toColor] : catTotals(toCat).stock;
+  // Report the same figure the rest of the system shows: color stock net of pending (reserved) invoices.
+  const afterFrom = fromCat.colors ? effectiveColorQty(fromCat, fromColor) : catTotals(fromCat).stock;
+  const afterTo = toCat.colors && toColor ? effectiveColorQty(toCat, toColor) : catTotals(toCat).stock;
 
   logActivity(`نقل ${fmtNum(qty)} قطعة من "${fromLabel}" إلى "${toLabel}"`);
   xferFromColor=""; xferToColor="";
@@ -2246,6 +2442,7 @@ function renderManage(){
         <button class="btn" onclick="addFamily()">➕ إضافة منتج رئيسي</button>
       </div>
     </div>
+    ${colorCatalogSectionHtml()}
     <div class="section">
       <div class="section-title">🔄 نقل كمية بين الأصناف</div>
       <div class="section-hint">انقل عدداً معيناً من القطع (لصنف أو لون معيّن) إلى صنف آخر — مفيد لتصحيح تصنيف خاطئ أو دمج أصناف. يُخصم من المصدر ويُضاف للوجهة فوراً.</div>
@@ -2272,10 +2469,10 @@ function renderManage(){
           if(c.colors){
             return `<div class="field"><label>لون الوجهة</label><select id="xfer_to_color" onchange="xferToColor=this.value">
               <option value="">اختر اللون...</option>
-              ${sortColorsCanonical(COLOR_ORDER).map(col=>`<option value="${esc(col)}" ${xferToColor===col?'selected':''}>${esc(col)} (${fmtNum(c.colors[col]||0)})</option>`).join("")}
+              ${colorCatalog().map(col=>`<option value="${esc(col)}" ${xferToColor===col?'selected':''}>${esc(col)} (${fmtNum(c.colors[col]!==undefined?effectiveColorQty(c,col):0)})</option>`).join("")}
             </select></div>`;
           } else if(xferFromColor){
-            return `<div class="field"><label>لون الوجهة (صنف جديد — سيُنشأ اللون تلقائياً)</label><input type="text" id="xfer_to_color" list="globalColorList" value="${esc(xferToColor)}" onchange="xferToColor=this.value" placeholder="اكتب اسم اللون"></div>`;
+            return `<div class="field"><label>لون الوجهة (صنف جديد — سيُنشأ اللون تلقائياً)</label><select id="xfer_to_color" onchange="xferToColor=this.value">${colorCatalogSelectOptions(xferToColor, null, "اختر اللون من الكتالوج...")}</select></div>`;
           }
           return "";
         })()}
@@ -2456,6 +2653,7 @@ function saveDraftPurchaseInvoice(){
         if(it.color){
           const cat = state.categories.find(c=>c.id===it.catId);
           if(!cat.colors) cat.colors = {};
+          ensureColorInCatalog(it.color);
           cat.colors[it.color] = (cat.colors[it.color]||0) + it.qty;
         }
       });
@@ -2470,6 +2668,7 @@ function saveDraftPurchaseInvoice(){
       if(it.color){
         const cat = state.categories.find(c=>c.id===it.catId);
         if(!cat.colors) cat.colors = {};
+        ensureColorInCatalog(it.color);
         cat.colors[it.color] = (cat.colors[it.color]||0) + it.qty;
       }
     });
@@ -2553,11 +2752,11 @@ function renderPurchasesPage(){
           ${cascadingItemPickerHtml('pu', resolveCatHierarchy(defaultCat))}
         </div>
         <div class="form-row">
-          <div class="field"><label>اللون (اختياري)</label><input type="text" id="pu_item_color" list="globalColorList" placeholder="اختر أو اكتب لوناً"></div>
+          <div class="field"><label>اللون (اختياري)</label><select id="pu_item_color">${colorCatalogSelectOptions("", null, "بدون لون")}</select></div>
           <div class="field"><label>سعر القطعة</label><input type="number" step="0.01" id="pu_item_price"></div>
           <div class="field"><label>العدد</label><input type="number" step="1" id="pu_item_qty"></div>
         </div>
-        <div class="section-hint">صنف غير موجود؟ يمكنك إضافته من صفحة "إدارة الأصناف والتصنيفات" في القائمة الجانبية</div>
+        <div class="section-hint">صنف أو لون غير موجود؟ أضفه من صفحة "إدارة الأصناف والتصنيفات" (الأصناف، وكتالوج الألوان) في القائمة الجانبية</div>
         <button class="btn" onclick="addDraftPurchaseItem()">➕ أضف الصنف للفاتورة</button>
         <div class="table-wrap" style="margin-top:12px;max-height:220px;">
           <table><thead><tr><th>الصنف</th><th>اللون</th><th>سعر القطعة</th><th>العدد</th><th>الإجمالي</th><th></th></tr></thead><tbody>${itemsRows}</tbody></table>
@@ -3817,9 +4016,11 @@ create policy "admin update settlements" on courier_settlements for update using
 create policy "public insert returns" on courier_returns for insert with check (true);
 create policy "admin read returns" on courier_returns for select using (auth.role() = 'authenticated');
 
-alter publication supabase_realtime add table app_state;
 DO $$
 BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname='supabase_realtime' AND tablename='app_state') THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE app_state;
+  END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname='supabase_realtime' AND tablename='customer_orders') THEN
     ALTER PUBLICATION supabase_realtime ADD TABLE customer_orders;
   END IF;
@@ -4260,7 +4461,7 @@ function buildPublicCatalogData(){
     }
     return {
       id: c.id, name: c.name, family: catFamilyName(c), sub: catSubName(c),
-      price, colors, stock: colors ? null : stock, barcode: c.barcode||"", image: c.onlineImageUrl||"", colorImages
+      price, colors, colorOrder: colors ? sortColorsCanonical(Object.keys(colors)) : null, stock: colors ? null : stock, barcode: c.barcode||"", image: c.onlineImageUrl||"", colorImages
     };
   });
 }
