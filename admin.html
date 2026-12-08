@@ -74,6 +74,9 @@ button, input, select, .nav-item, .cat-item, .tab{transition:background .15s eas
 .section-title{font-size:14.5px;font-weight:800;color:var(--ink);margin-bottom:4px;display:flex;align-items:center;gap:8px;}
 .section-hint{font-size:11.5px;color:var(--muted);margin-bottom:14px;}
 .two-col{display:grid;grid-template-columns:1fr 1fr;gap:18px;}
+.prod-layout{display:grid;grid-template-columns:260px minmax(0,1fr);gap:18px;align-items:start;}
+.prod-layout > *{min-width:0;}
+pre{max-width:100%;overflow-x:auto;white-space:pre-wrap;word-break:break-word;}
 
 /* ============ MOBILE / iPHONE RESPONSIVE ============ */
 @media (max-width:900px){
@@ -101,6 +104,10 @@ button, input, select, .nav-item, .cat-item, .tab{transition:background .15s eas
   #sidebarOverlay.open{display:block;}
   #main{padding:16px 14px calc(40px + env(safe-area-inset-bottom));}
   .two-col{grid-template-columns:1fr;}
+  .prod-layout{grid-template-columns:minmax(0,1fr);}
+  html,body{max-width:100vw;overflow-x:hidden;}
+  #main{min-width:0;max-width:100vw;}
+  .topbar{flex-wrap:wrap;}
   .kpi-grid{grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;}
   .acc-balance-row{grid-template-columns:1fr !important;gap:10px;}
   .topbar{gap:8px;}
@@ -186,12 +193,20 @@ details ul{margin:6px 0 0;padding-right:16px;font-size:12px;color:var(--muted);}
 .viewer-mode #main .viewer-editable-zone input, .viewer-mode #main .viewer-editable-zone select{pointer-events:auto !important;background:#FCFAF6 !important;opacity:1 !important;}
 .invoice-modal-overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:9998;align-items:center;justify-content:center;padding:16px;}
 .invoice-modal-overlay.open{display:flex;}
-.invoice-modal-box{background:#fff;border-radius:12px;padding:22px;max-width:460px;width:100%;max-height:85vh;overflow-y:auto;color:#222;}
+.invoice-modal-box{background:#fff;border-radius:12px;padding:16px 18px;max-width:640px;width:100%;max-height:96vh;overflow-y:auto;color:#222;}
+.inv-meta{display:grid;grid-template-columns:1fr 1fr;gap:1px 18px;margin-bottom:4px;}
+.inv-meta div{font-size:12.5px;color:#444;line-height:1.55;}
+.inv-table th{padding:4px 6px !important;font-size:11.5px !important;}
+.inv-table td{padding:3px 6px !important;font-size:12.5px !important;}
+@media (max-width:600px){ .inv-meta{grid-template-columns:1fr;} }
 .invoice-modal-actions{display:flex;gap:8px;margin-top:16px;flex-wrap:wrap;}
 .invoice-modal-actions button{flex:1;min-width:100px;padding:11px;border:none;border-radius:8px;font-weight:700;cursor:pointer;background:var(--wine);color:#fff;font-size:13px;}
 .invoice-modal-box table td{padding:6px 8px;border-bottom:1px solid #eee;font-size:13px;}
 @media print{
+  @page{size:A4; margin:8mm;}
   body > *:not(.invoice-modal-overlay){display:none !important;}
+  .invoice-modal-box{page-break-inside:avoid;break-inside:avoid;}
+  .invoice-modal-box table tr{page-break-inside:avoid;}
   .invoice-modal-overlay{position:static !important;background:#fff !important;display:block !important;padding:0 !important;}
   .invoice-modal-box{box-shadow:none !important;max-height:none !important;max-width:none !important;}
   .no-print{display:none !important;}
@@ -377,6 +392,9 @@ function itemFullLabel(it){
 function itemCatOf(it){ return it && it.catId ? state.categories.find(c=>c.id===it.catId) : null; }
 function itemFamilyOf(it){ const c = itemCatOf(it); return c ? catFamilyName(c) : ""; }
 function itemSubOf(it){ const c = itemCatOf(it); return c ? catSubName(c) : ""; }
+let listLimit = {purchases:50, sales:50};
+function showMoreList(k){ listLimit[k] += 50; render(); }
+function moreBtnHtml(k, total){ return total>listLimit[k] ? `<div style="text-align:center;margin-top:10px;"><button class="btn ghost" onclick="showMoreList('${k}')">عرض 50 إضافية (يظهر ${fmtNum(listLimit[k])} من ${fmtNum(total)})</button></div>` : ""; }
 function invNewestFirst(a,b){ return (b.date||"").localeCompare(a.date||"") || ((b.number||0)-(a.number||0)); }
 function newestFirstIdx(arr){
   return (arr||[]).map((e,i)=>({e,i})).sort((x,y)=> (y.e.date||"").localeCompare(x.e.date||"") || (y.i-x.i));
@@ -1097,11 +1115,24 @@ async function forgotPassword(){
   alert("تم إلغاء كلمات المرور، ودخلت الآن كمدير. يمكنك تعيين كلمة مرور جديدة من صفحة الحسابات ← الأمان وكلمات المرور.");
 }
 let lastSaveOk = true;
-async function saveState(){
+/* حفظ سريع: نسخة محلية فورية + رفع سحابي مجمَّع (debounce) حتى لا تنتظر الواجهة الشبكة عند كل نقرة */
+let _saveTimer = null, _savePending = false;
+async function flushSaveState(){
+  clearTimeout(_saveTimer); _saveTimer = null;
+  if(!_savePending) return;
+  _savePending = false;
   const ok = await storageSet(STORAGE_KEY, JSON.stringify(state));
   lastSaveOk = ok;
   updateSaveIndicator();
 }
+async function saveState(){
+  _savePending = true;
+  try{ localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }catch(e){}
+  clearTimeout(_saveTimer);
+  _saveTimer = setTimeout(flushSaveState, 400);
+}
+window.addEventListener("pagehide", ()=>{ flushSaveState(); });
+document.addEventListener("visibilitychange", ()=>{ if(document.visibilityState==="hidden") flushSaveState(); });
 function updateSaveIndicator(){
   const el = document.getElementById("saveIndicator");
   if(!el) return;
@@ -1119,7 +1150,7 @@ function logActivity(text){
 function fmt(n){ if(n===undefined||n===null||isNaN(n)) n=0; return Number(n).toLocaleString("en-US",{maximumFractionDigits:2, minimumFractionDigits:0}) + " " + state.settings.currency; }
 function fmtNum(n){ if(n===undefined||n===null||isNaN(n)) n=0; return Number(n).toLocaleString("en-US",{maximumFractionDigits:2}); }
 function sumBy(arr,key){ return arr.reduce((s,x)=>s+(Number(x[key])||0),0); }
-function todayStr(){ return new Date().toISOString().slice(0,10); }
+function todayStr(){ const d = new Date(); const p2 = n=>String(n).padStart(2,"0"); return d.getFullYear()+"-"+p2(d.getMonth()+1)+"-"+p2(d.getDate()); } // تاريخ محلي (وليس UTC) كي لا يتأخر يوماً بعد منتصف الليل
 function fmtDate(d){ return d || "-"; }
 function esc(s){ return (s||"").toString().replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
 function cityGroupOf(city){ return (city||"").trim().includes("طرابلس") ? "tripoli" : "other"; }
@@ -1161,18 +1192,24 @@ const STORE_NAME = "متجر بحجابها";
 let currentInvoiceShareText = "";
 function showInvoiceModal(title, metaLines, headerCells, bodyRowsHtml, totalLines, shareText){
   currentInvoiceShareText = shareText || "";
-  const metaHtml = metaLines.map(l=>`<div style="font-size:13px;color:#444;margin-bottom:3px;">${l}</div>`).join('');
-  const totalHtml = totalLines.map(l=>`<div style="font-weight:800;font-size:14px;margin-top:6px;color:#222;">${l}</div>`).join('');
+  const metaHtml = `<div class="inv-meta">` + metaLines.map(l=>`<div>${l}</div>`).join('') + `</div>`;
+  const totalHtml = `<div style="display:flex;flex-wrap:wrap;gap:4px 24px;margin-top:8px;padding-top:6px;border-top:2px solid #ddd;">` + totalLines.map(l=>`<div style="font-weight:800;font-size:13.5px;color:#222;">${l}</div>`).join('') + `</div>`;
+  const nRows = (bodyRowsHtml.match(/<tr/g)||[]).length;
+  const zoom = nRows>28 ? 0.72 : nRows>20 ? 0.82 : nRows>14 ? 0.9 : 1;
   const headHtml = '<tr>' + headerCells.map(h=>`<th style="text-align:right;padding:6px 8px;border-bottom:2px solid #ddd;font-size:12px;color:#555;">${esc(h)}</th>`).join('') + '</tr>';
   const content = `
-    <div style="font-size:17px;color:#7C2D42;font-weight:800;margin-bottom:4px;">${esc(STORE_NAME)}</div>
-    <div style="font-size:14.5px;font-weight:600;color:#444;margin-bottom:12px;">${esc(title)}</div>
+    <div style="zoom:${zoom};">
+    <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+      <div style="font-size:16px;color:#7C2D42;font-weight:800;">${esc(STORE_NAME)}</div>
+      <div style="font-size:14px;font-weight:700;color:#444;">${esc(title)}</div>
+    </div>
     ${metaHtml}
-    <table style="width:100%;border-collapse:collapse;margin-top:10px;">
+    <table class="inv-table" style="width:100%;border-collapse:collapse;margin-top:6px;">
       <thead>${headHtml}</thead>
       <tbody style="font-size:13px;color:#222;">${bodyRowsHtml}</tbody>
     </table>
     ${totalHtml}
+    </div>
   `;
   document.getElementById("invoiceModalContent").innerHTML = content;
   document.getElementById("invoiceModal").classList.add("open");
@@ -1341,11 +1378,12 @@ function barcodeScanBarHtml(context){
     </div>`;
 }
 function invoiceTotalQty(items){ return items.reduce((s,it)=>s+(Number(it.qty)||0),0); }
+function itemTotal(it){ return (it && it.total!==undefined && it.total!==null && !isNaN(it.total)) ? Number(it.total) : Math.round((Number(it&&it.price)||0)*(Number(it&&it.qty)||0)*100)/100; }
 function buildInvoiceItemRowsHtml(items){
-  return items.map(it=>`<tr><td>${esc(itemFullLabel(it))}</td><td>${esc(it.color||'-')}</td><td>${fmtNum(it.price)}</td><td>${fmtNum(it.qty)}</td><td>${fmtNum(it.total)}</td></tr>`).join('');
+  return items.map(it=>`<tr><td>${esc(itemFullLabel(it))}</td><td>${esc(it.color||'-')}</td><td>${fmtNum(it.price)}</td><td>${fmtNum(it.qty)}</td><td>${fmtNum(itemTotal(it))}</td></tr>`).join('');
 }
 function buildInvoiceItemShareLines(items){
-  return items.map(it=>`- ${itemFullLabel(it)}${it.color?" ("+it.color+")":""}: ${fmtNum(it.qty)} × ${fmtNum(it.price)} = ${fmtNum(it.total)}`);
+  return items.map(it=>`- ${itemFullLabel(it)}${it.color?" ("+it.color+")":""}: ${fmtNum(it.qty)} × ${fmtNum(it.price)} = ${fmtNum(itemTotal(it))}`);
 }
 function printPurchaseInvoice(id){
   const inv = state.purchaseInvoices.find(i=>i.id===id);
@@ -1401,7 +1439,41 @@ function accountOptionsHtml(selected){
 }
 
 /* ==================== INVOICE-DERIVED CATEGORY ITEMS ==================== */
+let _ri = null; // فهرس مؤقت يُبنى مرة واحدة أثناء render() فقط (لا تتغير البيانات خلاله)
+function riBuild(){
+  const ri = {pur:{}, sale:{}, pendTotal:{}, pendColor:{}};
+  state.purchaseInvoices.forEach(inv=> inv.items.forEach(it=>{
+    (ri.pur[it.catId] = ri.pur[it.catId] || []).push(Object.assign({date:inv.date, seller:inv.seller, invoiceNo:inv.number, invoiceId:inv.id}, it));
+  }));
+  state.salesInvoices.forEach(inv=> inv.items.forEach(it=>{
+    (ri.sale[it.catId] = ri.sale[it.catId] || []).push(Object.assign({date:inv.date, phone1:inv.phone1, phone2:inv.phone2, city:inv.city, invoiceNo:inv.number, invoiceId:inv.id, cityGroup:inv.cityGroup}, it));
+  }));
+  state.pendingInvoices.forEach(inv=>{
+    if(inv.status==="pending"){
+      inv.items.forEach(it=>{
+        const q = Number(it.qty)||0;
+        ri.pendTotal[it.catId] = (ri.pendTotal[it.catId]||0) + q;
+        const m = ri.pendColor[it.catId] || (ri.pendColor[it.catId] = {});
+        m[it.color] = (m[it.color]||0) + q;
+      });
+      return;
+    }
+    inv.items.forEach(it=>{
+      const soldQty = it.soldQty||0;
+      if(soldQty>0){
+        (ri.sale[it.catId] = ri.sale[it.catId] || []).push({date:inv.resolvedDate||inv.date, phone1:inv.phone1, phone2:inv.phone2, city:inv.city, invoiceNo:inv.number, invoiceId:inv.id, cityGroup:inv.cityGroup,
+          catId:it.catId, catName:it.catName, color:it.color, price:it.price, qty:soldQty, total: Math.round(it.price*soldQty*100)/100});
+      }
+    });
+  });
+  return ri;
+}
+function withRenderIndex(fn){
+  const had = _ri; if(!had) _ri = riBuild();
+  try{ return fn(); } finally{ if(!had) _ri = null; }
+}
 function catPurchaseItems(catId){
+  if(_ri) return (_ri.pur[catId]||[]).slice();
   const items = [];
   state.purchaseInvoices.forEach(inv=> inv.items.forEach(it=>{
     if(it.catId===catId) items.push(Object.assign({date:inv.date, seller:inv.seller, invoiceNo:inv.number, invoiceId:inv.id}, it));
@@ -1409,6 +1481,7 @@ function catPurchaseItems(catId){
   return items;
 }
 function catSaleItems(catId){
+  if(_ri) return (_ri.sale[catId]||[]).slice();
   const items = [];
   state.salesInvoices.forEach(inv=> inv.items.forEach(it=>{
     if(it.catId===catId) items.push(Object.assign({date:inv.date, phone1:inv.phone1, phone2:inv.phone2, city:inv.city, invoiceNo:inv.number, invoiceId:inv.id, cityGroup:inv.cityGroup}, it));
@@ -1426,6 +1499,7 @@ function catSaleItems(catId){
   return items;
 }
 function pendingQtyForCat(catId){
+  if(_ri) return _ri.pendTotal[catId]||0;
   let sum = 0;
   state.pendingInvoices.forEach(inv=>{
     if(inv.status==="pending") inv.items.forEach(it=>{ if(it.catId===catId) sum += Number(it.qty)||0; });
@@ -1433,6 +1507,7 @@ function pendingQtyForCat(catId){
   return sum;
 }
 function pendingQtyForCatColor(catId, color){
+  if(_ri){ const m = _ri.pendColor[catId]; return m ? (m[color]||0) : 0; }
   let sum = 0;
   state.pendingInvoices.forEach(inv=>{
     if(inv.status==="pending") inv.items.forEach(it=>{ if(it.catId===catId && it.color===color) sum += Number(it.qty)||0; });
@@ -1664,6 +1739,7 @@ function cashWithdrawnRemaining(){
 /* ==================== NAV ==================== */
 const NAV = [
   {id:"dashboard", label:"الرئيسية", icon:"◆"},
+  {id:"periods", label:"📊 لوحة المؤشرات (يومي/أسبوعي/شهري)", icon:"📊"},
   {id:"reps", label:"👥 المندوبين", icon:"👥"},
   {id:"purchases", label:"المشتريات", icon:"🛒"},
   {id:"sales", label:"المبيعات", icon:"💳"},
@@ -1714,6 +1790,7 @@ function renderSidebar(){
     </div>
     <div class="nav-section">
       ${visibleNav.map(n=>`<div class="nav-item ${currentView===n.id?'active':''}" onclick="goTo('${n.id}')"><span class="nav-icon">${n.icon}</span><span>${n.label}</span></div>`).join("")}
+      <div class="nav-item" onclick="logoutAll()" style="margin-top:6px;"><span class="nav-icon">🚪</span><span>تسجيل الخروج</span></div>
     </div>
     ${isViewer ? "" : `<div class="nav-label" style="margin-top:16px;">الأصناف حسب المنتج والتصنيف</div>
     ${treeHtml}`}
@@ -1748,12 +1825,17 @@ function goTo(view){
 function openCategory(id){ currentView="products"; currentCatId=id; clearPendingFormState(); closeSidebar(); render(); }
 
 function render(){
+  _ri = null; _ri = riBuild();
+  try{ renderCore(); } finally{ _ri = null; }
+}
+function renderCore(){
   _catTotalsCache = {};
   if(currentRole==="viewer" && (currentView==="manage" || currentView==="inventory" || currentView==="accounts" || currentView==="backups" || currentView==="reps")){ currentView="dashboard"; }
   renderSidebar();
   const main = document.getElementById("main");
   let title="", sub="", body="";
   if(currentView==="dashboard"){ title="الرئيسية"; sub="نظرة عامة على كل الأصناف والحسابات"; body=renderDashboard(); }
+  else if(currentView==="periods"){ title="📊 لوحة المؤشرات"; sub="المبيعات والأرباح والمصروفات والمسحوبات والتوصيل — يومياً وأسبوعياً وشهرياً"; body=renderPeriodDashboard(); }
   else if(currentView==="reps"){ title="👥 المندوبين"; sub="إدارة أسماء المندوبين وأرقامهم السرية لدخول بوابة التوصيل"; body=renderRepsPage(); }
   else if(currentView==="purchases"){ title="المشتريات"; sub="فاتورة شراء واحدة يمكن أن تضم أكثر من صنف"; body=renderPurchasesPage(); }
   else if(currentView==="sales"){ title="المبيعات"; sub="فاتورة بيع واحدة يمكن أن تضم أكثر من صنف — مع بيانات العميل"; body=renderSalesPage(); }
@@ -1799,6 +1881,13 @@ function render(){
     badge.remove();
   }
 }
+async function logoutAll(){
+  if(!(await showCustomConfirm("تسجيل الخروج من منظومة بحجابها؟"))) return;
+  try{ await flushSaveState(); }catch(e){}
+  try{ if(supabaseClient) await supabaseClient.auth.signOut(); }catch(e){}
+  try{ sessionStorage.removeItem("bh_role"); }catch(e){}
+  location.reload();
+}
 function logoutRole(){
   authenticated = false;
   currentRole = "admin";
@@ -1806,6 +1895,94 @@ function logoutRole(){
   showLoginGate();
 }
 function changeCurrency(v){ state.settings.currency = v || "د.ل"; saveState(); render(); }
+
+
+/* ==================== PERIOD DASHBOARD (يومي / أسبوعي / شهري) ==================== */
+let pdPeriodMode = "day";
+function setPeriodMode(m){ pdPeriodMode = m; render(); }
+function dateAddDays(iso, d){ const t = new Date(iso+"T00:00:00Z"); t.setUTCDate(t.getUTCDate()+d); return t.toISOString().slice(0,10); }
+function periodKeyOf(dateStr, mode){
+  const d = (dateStr||"").slice(0,10); if(!d) return "";
+  if(mode==="day") return d;
+  if(mode==="month") return d.slice(0,7);
+  const dow = new Date(d+"T00:00:00Z").getUTCDay(); // 0=الأحد … 6=السبت — الأسبوع يبدأ السبت
+  return dateAddDays(d, -((dow+1)%7));
+}
+function periodLabel(key, mode){
+  if(mode==="day") return key;
+  if(mode==="month") return monthLabel(key);
+  return `${key} ← ${dateAddDays(key,6)}`;
+}
+function periodWindowKeys(mode){
+  const today = todayStr(); const n = mode==="day" ? 14 : mode==="week" ? 10 : 12; const keys = [];
+  if(mode==="day"){ for(let i=0;i<n;i++) keys.push(dateAddDays(today,-i)); }
+  else if(mode==="week"){ const cur = periodKeyOf(today,"week"); for(let i=0;i<n;i++) keys.push(dateAddDays(cur,-7*i)); }
+  else { let y = +today.slice(0,4), m = +today.slice(5,7); for(let i=0;i<n;i++){ keys.push(`${y}-${String(m).padStart(2,"0")}`); m--; if(m===0){ m=12; y--; } } }
+  return keys; // الأحدث أولاً
+}
+function periodSeriesData(mode){
+  const map = {};
+  const row = k=>{ if(!map[k]) map[k] = {orders:0, sales:0, profit:0, expenses:0, withdrawn:0, delivery:0}; return map[k]; };
+  const addSale = (date, catId, price, qty)=>{
+    const k = periodKeyOf(date, mode); if(!k) return;
+    const cat = state.categories.find(c=>c.id===catId); const avgP = cat ? catTotals(cat).avgP : 0;
+    const r = row(k); r.sales += price*qty; r.profit += (price-avgP)*qty;
+  };
+  state.salesInvoices.forEach(inv=>{ const k = periodKeyOf(inv.date, mode); if(k) row(k).orders++; inv.items.forEach(it=>addSale(inv.date, it.catId, Number(it.price)||0, Number(it.qty)||0)); });
+  state.pendingInvoices.forEach(inv=>{
+    if(inv.status==="pending"||inv.status==="shortage") return;
+    const d = inv.resolvedDate||inv.date;
+    if(inv.status==="resolved"){ const k = periodKeyOf(d, mode); if(k) row(k).orders++; }
+    inv.items.forEach(it=>{ const q = it.soldQty||0; if(q>0) addSale(d, it.catId, Number(it.price)||0, q); });
+  });
+  state.accounts.expenses.entries.forEach(e=>{ const k = periodKeyOf(e.date, mode); if(k) row(k).expenses += Number(e.amount)||0; });
+  state.accounts.cashWithdrawn.withdrawals.forEach(e=>{ const k = periodKeyOf(e.date, mode); if(k) row(k).withdrawn += Number(e.amount)||0; });
+  state.accounts.delivery.entries.forEach(e=>{ const k = periodKeyOf(e.date, mode); if(k) row(k).delivery += Number(e.amount)||0; });
+  return map;
+}
+function renderPeriodDashboard(){
+  const mode = pdPeriodMode;
+  const data = periodSeriesData(mode);
+  const keys = periodWindowKeys(mode);
+  const zero = {orders:0, sales:0, profit:0, expenses:0, withdrawn:0, delivery:0};
+  const get = k=>data[k]||zero;
+  const cur = get(keys[0]), prev = get(keys[1]);
+  const curName = mode==="day" ? "اليوم" : mode==="week" ? "هذا الأسبوع" : "هذا الشهر";
+  const prevName = mode==="day" ? "أمس" : mode==="week" ? "الأسبوع الماضي" : "الشهر الماضي";
+  const delta = (a,b)=>{ if(!b) return a? "جديد" : "—"; const p = Math.round((a-b)/Math.abs(b)*100); return (p>0?"▲ +":p<0?"▼ ":"") + p + "%"; };
+  const kpi = (label, key, accent, bad)=>{
+    const a = cur[key], b = prev[key]; const better = bad ? a<=b : a>=b;
+    return `<div class="kpi" style="--accent:var(--${accent})"><div class="kpi-label">${label} — ${curName}</div>
+      <div class="kpi-value ${accent==='gold'?'gold':accent==='teal'?'teal':accent==='danger'?'danger':''}">${fmt(a)}</div>
+      <div style="font-size:11px;margin-top:4px;color:${better?'var(--teal)':'var(--danger)'};">${delta(a,b)} عن ${prevName} (${fmt(b)})</div></div>`;
+  };
+  const net = r=>r.profit + r.delivery - r.expenses;
+  const rows = keys.map(k=>{ const r = get(k); const n = net(r); return `<tr>
+    <td>${esc(periodLabel(k,mode))}</td><td>${fmtNum(r.orders)}</td><td>${fmt(r.sales)}</td>
+    <td class="ledger-flow ${r.profit>=0?'pos':'neg'}">${fmt(r.profit)}</td><td>${fmt(r.delivery)}</td><td>${fmt(r.expenses)}</td><td>${fmt(r.withdrawn)}</td>
+    <td class="ledger-flow ${n>=0?'pos':'neg'}" style="font-weight:800;">${fmt(n)}</td></tr>`; }).join("");
+  const chron = keys.slice().reverse();
+  const lbl = chron.map(k=> mode==="day" ? k.slice(5) : mode==="week" ? k.slice(5) : monthLabel(k));
+  const tabs = [["day","يومي"],["week","أسبوعي"],["month","شهري"]].map(([m,t])=>`<div class="tab ${mode===m?'active':''}" onclick="setPeriodMode('${m}')">${t}</div>`).join("");
+  return `
+    <div class="tabs" style="margin-bottom:14px;">${tabs}</div>
+    <div class="kpi-grid">
+      ${kpi("المبيعات","sales","teal",false)}
+      ${kpi("ربح الأصناف","profit","gold",false)}
+      ${kpi("التوصيل","delivery","teal",false)}
+      ${kpi("المصروفات","expenses","danger",true)}
+      ${kpi("المسحوبات","withdrawn","danger",true)}
+    </div>
+    <div class="two-col">
+      <div class="section"><div class="section-title">💳 المبيعات</div>${svgBarChart(lbl, chron.map(k=>get(k).sales), "#3E7C74")}</div>
+      <div class="section"><div class="section-title">💰 ربح الأصناف</div>${svgBarChart(lbl, chron.map(k=>Math.max(0,get(k).profit)), "#A9793B")}</div>
+    </div>
+    <div class="section">
+      <div class="section-title">📋 التفصيل (الأحدث أولاً)</div>
+      <div class="section-hint">المبيعات = ما سُوّي وبيع فعلاً. الربح = (سعر البيع − متوسط سعر الشراء الحالي) × الكمية. الصافي = ربح + توصيل − مصروفات (المسحوبات الشخصية لا تدخل الصافي). الأسبوع يبدأ يوم السبت.</div>
+      <div class="table-wrap"><table><thead><tr><th>الفترة</th><th>الطلبات</th><th>المبيعات</th><th>ربح الأصناف</th><th>التوصيل</th><th>المصروفات</th><th>المسحوبات</th><th>الصافي</th></tr></thead><tbody>${rows}</tbody></table></div>
+    </div>`;
+}
 
 /* ==================== DASHBOARD ==================== */
 function svgBarChart(labels, values, color){
@@ -1880,6 +2057,7 @@ function renderDashboard(){
   return `
     ${balCards}
     <div class="kpi-grid">${kpiHtml}</div>
+    ${purchaseListCardHtml()}
     <div class="two-col">
       <div class="section"><div class="section-title">📈 المبيعات الشهرية (آخر 6 أشهر)</div>
         <div class="section-hint">مبني على فواتير البيع والفواتير المبدئية المسوّاة</div>
@@ -1921,7 +2099,7 @@ function buildCatListHtml(){
   if(!listHtml) listHtml = `<div class="empty-row">${shortageFilterMode!=="all" ? "لا توجد أصناف مطابقة لهذا الفلتر 🎉" : "لا توجد أصناف مطابقة للبحث"}</div>`;
   return listHtml;
 }
-function searchProducts(v){ productSearchTerm = v; const el = document.getElementById("catListContainer"); if(el) el.innerHTML = buildCatListHtml(); }
+function searchProducts(v){ productSearchTerm = v; const el = document.getElementById("catListContainer"); if(el) el.innerHTML = withRenderIndex(()=>buildCatListHtml()); }
 
 async function confirmDeletePurchaseInvoice(id){ if(await showCustomConfirm("سيتم حذف فاتورة الشراء بالكامل (وقد تحتوي على أصناف أخرى). هل أنت متأكد؟")) deletePurchaseInvoice(id); }
 
@@ -2021,7 +2199,7 @@ function renderProducts(){
     </div>
     ${colorResultsHtml}
   </div>
-  <div style="display:grid;grid-template-columns:260px 1fr;gap:18px;align-items:start;">
+  <div class="prod-layout">
     <div class="section" style="padding:12px;">
       <div class="section-title" style="margin-bottom:8px;">كل الأصناف</div>
       <input type="text" class="viewer-safe" placeholder="🔎 ابحث عن صنف..." value="${esc(productSearchTerm)}" oninput="searchProducts(this.value)"
@@ -2181,6 +2359,7 @@ function onXferToCatChange(catId){ xferToCat = catId; xferToColor = ""; render()
 
 /* ==================== COLOR CATALOG (v25) ==================== */
 let colorAuditResult = null;
+let colorHighlight = null;
 function colorUsageCount(name){
   let n = 0;
   state.categories.forEach(c=>{ if(c.colors && c.colors[name]!==undefined) n++; });
@@ -2195,21 +2374,17 @@ function colorCatalogSectionHtml(){
   const list = colorCatalog();
   const rows = list.map((name,i)=>{
     const used = colorUsageCount(name);
-    return `<tr>
-      <td style="width:42px;"><input type="number" min="1" max="${list.length}" value="${i+1}" style="width:54px;" onchange="moveColorTo(${i}, this.value)"></td>
+    return `<tr id="colorRow_${i}" style="${colorHighlight===name?'background:var(--gold-soft,#FBF3DC);':''}">
+      <td style="width:70px;"><input type="number" min="1" max="${list.length}" value="${i+1}" style="width:62px;font-weight:700;text-align:center;" title="اكتب رقم الترتيب الجديد ثم Enter" onchange="moveColorTo(${i}, this.value)" onkeydown="if(event.key==='Enter'){this.blur();}"></td>
       <td><input type="text" value="${esc(name)}" style="min-width:140px;" onchange="renameColorCatalog(${i}, this.value)"></td>
       <td style="font-size:11.5px;color:var(--muted);">${used?`مستخدم ${fmtNum(used)}×`:"غير مستخدم"}</td>
-      <td style="white-space:nowrap;">
-        <button class="btn ghost" onclick="moveColorStep(${i},-1)" ${i===0?'disabled':''}>▲</button>
-        <button class="btn ghost" onclick="moveColorStep(${i},1)" ${i===list.length-1?'disabled':''}>▼</button>
-        <button class="btn ghost" onclick="deleteColorCatalog(${i})">🗑</button>
-      </td></tr>`;
+      <td style="white-space:nowrap;"><button class="btn ghost" onclick="deleteColorCatalog(${i})">🗑</button></td></tr>`;
   }).join("");
   const audit = colorAuditResult ? `<div class="hint-box ${colorAuditResult.ok?'':'hint-warn'}" style="margin-top:10px;white-space:pre-line;">${esc(colorAuditResult.text)}</div>` +
     (colorAuditResult.missing && colorAuditResult.missing.length ? `<button class="btn gold" style="margin-top:8px;" onclick="fixColorCatalogMissing()">➕ أضف الألوان الناقصة للكتالوج</button>`:"") : "";
   return `<div class="section">
     <div class="section-title">🎨 كتالوج الألوان (${fmtNum(list.length)} لون)</div>
-    <div class="section-hint">هذه القائمة هي المصدر الوحيد للألوان وترتيبها في كل المنظومة (المشتريات، الفواتير، النقل، المتجر). عند إضافة لون لصنف يُختار من هنا. تغيير اسم لون يُحدَّث تلقائياً في كل الأصناف والفواتير. غيّر الترتيب بالأسهم أو بكتابة رقم الموضع.</div>
+    <div class="section-hint">هذه القائمة هي المصدر الوحيد للألوان وترتيبها في كل المنظومة (المشتريات، الفواتير، النقل، المتجر). عند إضافة لون لصنف يُختار من هنا. تغيير اسم لون يُحدَّث تلقائياً في كل الأصناف والفواتير. غيّر ترتيب لون بكتابة رقم الموضع الجديد ثم Enter؛ يأخذ اللون هذا الموضع ويتحرك اللون الذي كان فيه (وما بعده) خطوة واحدة للأسفل.</div>
     <div class="form-row">
       <div class="field"><input type="text" id="newColorName" placeholder="اسم لون جديد"></div>
       <button class="btn" onclick="addColorCatalog()">➕ إضافة لون</button>
@@ -2246,7 +2421,9 @@ async function moveColorTo(i, pos){
   let p = parseInt(pos,10);
   if(!p || p<1) p = 1; if(p>list.length) p = list.length;
   const [x] = list.splice(i,1); list.splice(p-1,0,x);
+  colorHighlight = x;
   await afterColorCatalogChange("", true);
+  setTimeout(()=>{ const el = document.getElementById("colorRow_"+(p-1)); if(el && el.scrollIntoView) el.scrollIntoView({block:"center"}); }, 50);
 }
 function renameColorEverywhere(oldN, newN){
   state.categories.forEach(c=>{
@@ -2529,21 +2706,90 @@ let diagCatId = "";
 function setDiagCat(id){ diagCatId = id; render(); }
 
 /* ==================== SHORTAGES ==================== */
-function shortageRows(){
+function lowStockLimit(){ const v = Number(state.lowStockLimit); return isNaN(v)||v<0 ? 1 : v; }
+function shortageRows(limit){
+  if(limit===undefined) limit = 1;
   const rows = [];
   state.categories.forEach(cat=>{
     if(cat.colors && Object.keys(cat.colors).length){
       sortColorsCanonical(Object.keys(cat.colors)).forEach(color=>{
         const qty = effectiveColorQty(cat, color);
-        if(qty<=1) rows.push({cat, color, qty});
+        if(qty<=limit) rows.push({cat, color, qty});
       });
     } else {
       const t = catTotals(cat);
-      if(t.stock<=1) rows.push({cat, color:null, qty:t.stock});
+      if(t.stock<=limit) rows.push({cat, color:null, qty:t.stock});
     }
   });
   rows.sort((a,b)=> a.qty-b.qty);
   return rows;
+}
+
+/* ===== قائمة الشراء المقترحة + إرسالها إلى تيليجرام + تقرير اليوم ===== */
+function purchaseListText(rows, limit){
+  const lines = rows.map(r=>`• ${catFullLabel(r.cat)}${r.color?" — "+r.color:""}: ${fmtNum(r.qty)}`);
+  let text = `🛒 قائمة الشراء (المتوفر ${limit} أو أقل)\n${rows.length} صنف/لون\n\n`;
+  let used = text.length;
+  const out = [];
+  for(const l of lines){ if(used + l.length + 1 > 3500){ out.push(`… و${lines.length-out.length} أخرى`); break; } out.push(l); used += l.length + 1; }
+  return text + out.join("\n");
+}
+function purchaseListCardHtml(){
+  /* قائمة الشراء المقترحة مؤجَّلة حالياً: مطوية افتراضياً — يبقى زر تقرير اليوم ظاهراً */
+  const limit = lowStockLimit();
+  const rows = shortageRows(limit);
+  const shown = rows.slice(0,40).map(r=>`<tr><td>${esc(catFullLabel(r.cat))}</td><td>${esc(r.color||"-")}</td><td class="${r.qty<=0?'neg':''}" style="font-weight:700;">${fmtNum(r.qty)}</td></tr>`).join("")
+    || `<tr><td colspan="3" class="empty-row">لا توجد نواقص بهذا الحد 🎉</td></tr>`;
+  return `<div class="section">
+    <div class="form-row" style="margin-bottom:6px;">
+      <button class="btn" onclick="sendDailyReportToTelegram()">📊 أرسل تقرير اليوم إلى تيليجرام</button>
+    </div>
+    <details>
+      <summary style="cursor:pointer;font-weight:700;color:var(--muted);">🛒 قائمة الشراء المقترحة (مؤجَّلة) — ${fmtNum(rows.length)}</summary>
+      <div class="form-row" style="margin-top:10px;">
+        <div class="field"><label>أظهر ما متوفره أقل من أو يساوي</label>
+          <select onchange="setLowStockLimit(this.value)">${[0,1,2,3,5,10].map(n=>`<option value="${n}" ${n===limit?'selected':''}>${n}</option>`).join("")}</select></div>
+        <button class="btn gold" onclick="sendPurchaseListToTelegram()">📲 أرسل القائمة إلى تيليجرام</button>
+      </div>
+      <div class="table-wrap" style="max-height:320px;overflow:auto;"><table><thead><tr><th>الصنف</th><th>اللون</th><th>المتوفر</th></tr></thead><tbody>${shown}</tbody></table></div>
+    </details>
+  </div>`;
+}
+async function setLowStockLimit(v){ state.lowStockLimit = Number(v); await saveState(); render(); }
+function telegramReady(){
+  if(!supabaseClient || !currentSupabaseUrl){ alert("يجب الاتصال بقاعدة البيانات السحابية أولاً لإرسال رسائل تيليجرام."); return false; }
+  return true;
+}
+async function sendPurchaseListToTelegram(){
+  if(!telegramReady()) return;
+  const limit = lowStockLimit(); const rows = shortageRows(limit);
+  if(!rows.length){ alert("لا توجد نواقص بهذا الحد."); return; }
+  await sendAdminTelegramNotification(purchaseListText(rows, limit));
+  alert("تم إرسال قائمة الشراء إلى تيليجرام ✅");
+}
+function dailyReportText(){
+  const today = todayStr();
+  let sold = 0, soldQty = 0;
+  state.salesInvoices.forEach(inv=>{ if(inv.date===today) inv.items.forEach(it=>{ sold += (Number(it.price)||0)*(Number(it.qty)||0); soldQty += Number(it.qty)||0; }); });
+  state.pendingInvoices.forEach(inv=>{
+    if(inv.status==="pending") return;
+    if((inv.resolvedDate||inv.date)!==today) return;
+    inv.items.forEach(it=>{ const q = it.soldQty||0; sold += (Number(it.price)||0)*q; soldQty += q; });
+  });
+  const live = state.pendingInvoices.filter(i=>i.status==="pending"||i.status==="shortage");
+  const cnt = st=>live.filter(i=>i.deliveryStage===st).length;
+  const newToday = state.pendingInvoices.filter(i=>i.date===today).length;
+  return `📊 تقرير يوم ${today}\n\n` +
+    `💰 مبيعات اليوم المسوّاة: ${fmtNum(sold)} د.ل (${fmtNum(soldQty)} قطعة)\n` +
+    `🆕 فواتير جديدة اليوم: ${fmtNum(newToday)}\n` +
+    `⏳ مبدئية: ${fmtNum(cnt("pending"))}\n🚚 قيد التسليم: ${fmtNum(cnt("in_delivery"))}\n📦 مسلّمة بانتظار التسوية: ${fmtNum(cnt("delivered"))}\n\n` +
+    `🏦 كاش: ${fmtNum(accountBalance('cash'))} | بطاقة: ${fmtNum(accountBalance('card'))} | حوالات: ${fmtNum(accountBalance('transfers'))}\n` +
+    `⚠ نواقص (0 أو 1): ${fmtNum(shortageRows().length)}`;
+}
+async function sendDailyReportToTelegram(){
+  if(!telegramReady()) return;
+  await sendAdminTelegramNotification(dailyReportText());
+  alert("تم إرسال تقرير اليوم إلى تيليجرام ✅");
 }
 function catHasShortage(cat){
   if(cat.colors && Object.keys(cat.colors).length){
@@ -2789,7 +3035,7 @@ function renderPurchasesPage(){
       <td><button class="btn ghost" onclick="removeDraftPurchasePayment(${i})">إزالة</button></td></tr>`
   ).join("") || `<tr><td colspan="3" class="empty-row">لم تُضف طريقة دفع بعد</td></tr>`;
 
-  const invoicesRows = state.purchaseInvoices.filter(i=>i.id!==editingPurchaseInvoiceId).slice().sort(invNewestFirst).map(inv=>{
+  const invoicesRows = state.purchaseInvoices.filter(i=>i.id!==editingPurchaseInvoiceId).slice().sort(invNewestFirst).slice(0, listLimit.purchases).map(inv=>{
     const qty = inv.items.reduce((s,it)=>s+(Number(it.qty)||0),0);
     return `
     <tr><td><span class="invoice-badge">#${inv.number}</span></td><td>${fmtDate(inv.date)}</td><td>${esc(inv.seller||"-")}</td>
@@ -2856,6 +3102,7 @@ function renderPurchasesPage(){
         <table><thead><tr><th>الفاتورة</th><th>التاريخ</th><th>البائع</th><th>عدد القطع</th><th>الإجمالي</th><th>طريقة الدفع</th><th>الأصناف</th><th></th></tr></thead>
         <tbody>${invoicesRows}</tbody></table>
       </div>
+      ${moreBtnHtml('purchases', state.purchaseInvoices.length)}
     </div>
     <datalist id="globalColorList">${colorDatalistOptions()}</datalist>
   `;
@@ -2880,7 +3127,7 @@ function allSalesRecordsForDisplay(){
         zone: inv.zone, otherCityName: inv.otherCityName, otherZone: inv.otherZone,
         totalAmount: inv.totalAmount,
         payments: [], cardFeeApplied: false, cardFeeAmount: 0,
-        items: inv.items.map(it=>({catId:it.catId, catName:it.catName, color:it.color, price:it.price, qty:it.qty, total:it.total})),
+        items: inv.items.map(it=>({catId:it.catId, catName:it.catName, color:it.color, price:it.price, qty:it.qty, total:itemTotal(it)})),
         source: "فاتورة مبدئية", statusLabel: "طلبية ملغية", isCancelled: true
       });
       return;
@@ -2961,11 +3208,11 @@ function renderSalesPage(){
     </div>
     <div class="section">
       <div class="section-title">🏙 فواتير طرابلس (${tripoliRecords.length})</div>
-      ${buildTable(tripoliRecords)}
+      ${buildTable(tripoliRecords.slice(0, listLimit.sales))}${moreBtnHtml('sales', tripoliRecords.length)}
     </div>
     <div class="section">
       <div class="section-title">🌍 فواتير مدن أخرى (${otherRecords.length})</div>
-      ${buildTable(otherRecords)}
+      ${buildTable(otherRecords.slice(0, listLimit.sales))}${moreBtnHtml('sales', otherRecords.length)}
     </div>
   `;
 }
@@ -3324,6 +3571,22 @@ function addResolvePayment(){
   render();
 }
 function removeResolvePayment(idx){ resolveDraftPayments.splice(idx,1); render(); }
+/* قيمة التوصيل: تدخل حساب المتجر إذا كان التوصيل بواسطة صاحب المتجر (حتى لو كانت الفاتورة مرتجعة بالكامل)،
+   وتبقى لدى المندوب/الشركة إذا كان التوصيل خارجياً. */
+function creditPendingDeliveryFee(pending){
+  const effectiveDeliveryPrice = (pending.courierResolution && pending.courierResolution.deliveryPriceFinal!==undefined && pending.courierResolution.deliveryPriceFinal!==null)
+    ? pending.courierResolution.deliveryPriceFinal : pending.deliveryPrice;
+  const deliveryGoesToAccount = pending.courierType !== "rep" && pending.courierType !== "company";
+  const amountToCredit = (effectiveDeliveryPrice>0 && resolveDeliveryAmount>0) ? resolveDeliveryAmount : effectiveDeliveryPrice;
+  if(effectiveDeliveryPrice>0 && !pending.deliveryAccountAssigned && resolveDeliveryAccount && deliveryGoesToAccount){
+    state.accounts.delivery.entries.push({date: pending.resolvedDate, amount: amountToCredit, account: resolveDeliveryAccount, invoiceNumber: pending.number, cityGroup: pending.cityGroup});
+    pending.deliveryAccountAssigned = resolveDeliveryAccount;
+    pending.deliveryPrice = amountToCredit;
+    logActivity(`إضافة قيمة توصيل الفاتورة #${pending.number} (${fmtNum(amountToCredit)}) إلى حساب "${ACCOUNT_LABELS[resolveDeliveryAccount]}"`);
+  } else if(effectiveDeliveryPrice>0 && !deliveryGoesToAccount){
+    logActivity(`قيمة توصيل الفاتورة #${pending.number} (${fmtNum(effectiveDeliveryPrice)}) تبقى لدى ${pending.courierName||"المندوب/الشركة"} ولم تُضف لحساب المتجر`);
+  }
+}
 function finalizePendingInvoice(){
   const pending = state.pendingInvoices.find(i=>i.id===resolvingPendingId);
   if(!pending) return;
@@ -3345,6 +3608,7 @@ function finalizePendingInvoice(){
     pending.resolvedDate = todayStr();
     pending.returnedNote = "تم إرجاع الفاتورة بالكامل — لا يوجد بيع، والكمية عادت إلى المخزون المتاح";
     logActivity(`إرجاع الفاتورة #${pending.number} بالكامل`);
+    creditPendingDeliveryFee(pending);
     resolvingPendingId = null; resolveDraftItems = []; resolveDraftPayments = []; resolveDeliveryAccount = "cash"; resolveDeliveryAmount = 0;
     saveState(); render();
     autoPublishCourierInvoices();
@@ -3377,18 +3641,7 @@ function finalizePendingInvoice(){
   pending.resolvedDate = todayStr();
   const returnedItems = pending.items.filter(it=>it.qty>it.soldQty).map(it=>`${itemFullLabel(it)}${it.color?" ("+it.color+")":""}: أُرجع ${fmtNum(it.qty-it.soldQty)} من ${fmtNum(it.qty)}`);
   pending.returnedNote = returnedItems.length ? ("مرتجع جزئي: "+returnedItems.join("، ")) : "بيع كامل بدون مرتجع";
-  const effectiveDeliveryPrice = (pending.courierResolution && pending.courierResolution.deliveryPriceFinal!==undefined && pending.courierResolution.deliveryPriceFinal!==null)
-    ? pending.courierResolution.deliveryPriceFinal : pending.deliveryPrice;
-  const deliveryGoesToAccount = pending.courierType !== "rep" && pending.courierType !== "company"; // owner-delivered or unassigned → credits the shop's delivery account; external rep/company keeps the fee
-  const amountToCredit = (effectiveDeliveryPrice>0 && resolveDeliveryAmount>0) ? resolveDeliveryAmount : effectiveDeliveryPrice;
-  if(effectiveDeliveryPrice>0 && !pending.deliveryAccountAssigned && resolveDeliveryAccount && deliveryGoesToAccount){
-    state.accounts.delivery.entries.push({date: pending.resolvedDate, amount: amountToCredit, account: resolveDeliveryAccount, invoiceNumber: pending.number, cityGroup: pending.cityGroup});
-    pending.deliveryAccountAssigned = resolveDeliveryAccount;
-    pending.deliveryPrice = amountToCredit;
-    logActivity(`إضافة قيمة توصيل الفاتورة #${pending.number} (${fmtNum(amountToCredit)}) إلى حساب "${ACCOUNT_LABELS[resolveDeliveryAccount]}"`);
-  } else if(effectiveDeliveryPrice>0 && !deliveryGoesToAccount){
-    logActivity(`قيمة توصيل الفاتورة #${pending.number} (${fmtNum(effectiveDeliveryPrice)}) تبقى لدى ${pending.courierName||"المندوب/الشركة"} ولم تُضف لحساب المتجر`);
-  }
+  creditPendingDeliveryFee(pending);
   pending.deliveryStage = "pending"; // reset delivery-tracking state now that it's a completed sale
   pending.courierResolution = null;
   logActivity(`تأكيد الفاتورة #${pending.number} بإجمالي مُباع ${fmtNum(soldTotal)}${returnedItems.length?" (بها مرتجع جزئي)":""}`);
@@ -3846,6 +4099,31 @@ function onPdZoneChange(zoneName){
 
 /* ==================== MONTHLY PROFITS ==================== */
 function monthlyProfitsData(){
+  const map = monthlyProfitsLive();
+  const closed = state.closedMonths || {};
+  Object.keys(closed).forEach(m=>{
+    const snap = closed[m];
+    map[m] = JSON.parse(JSON.stringify(snap.data));
+    map[m]._locked = true;
+    map[m]._liveProfit = (monthlyProfitsLive()[m]||{profit:0}).profit;
+  });
+  return map;
+}
+async function closeMonthProfit(m){
+  if(!(await showCustomConfirm(`تثبيت أرقام شهر ${monthLabel(m)}؟\nستبقى الأرباح كما هي الآن مهما تغيّر متوسط سعر الشراء لاحقاً (يمكن فك التثبيت).`))) return;
+  const live = monthlyProfitsLive()[m]; if(!live) return;
+  if(!state.closedMonths) state.closedMonths = {};
+  state.closedMonths[m] = {closedAt:new Date().toISOString(), data: JSON.parse(JSON.stringify(live))};
+  logActivity(`تثبيت أرباح شهر ${monthLabel(m)}`);
+  await saveState(); render();
+}
+async function reopenMonthProfit(m){
+  if(!(await showCustomConfirm(`فك تثبيت شهر ${monthLabel(m)}؟ سيعود لحسابه الحي.`))) return;
+  if(state.closedMonths) delete state.closedMonths[m];
+  logActivity(`فك تثبيت شهر ${monthLabel(m)}`);
+  await saveState(); render();
+}
+function monthlyProfitsLive(){
   const map = {};
   const ensure = (m)=>{ if(!map[m]) map[m] = {sales:0, profit:0, qty:0, byCategory:{}, delivery:0, expenses:0}; return map[m]; };
   const addItem = (dateStr, catId, price, qty)=>{
@@ -3883,6 +4161,17 @@ function monthlyProfitsData(){
   });
   return map;
 }
+function monthLockCellHtml(m,row){
+  if(!m) return "";
+  if(row._locked){
+    const diff = Math.round((row._liveProfit - row.profit)*100)/100;
+    return `<div style="font-size:11.5px;color:var(--muted);">🔒 مثبّت${Math.abs(diff)>=0.01?` — الحساب الحي الآن ${fmtNum(row._liveProfit)}`:""}</div>
+      <button class="btn ghost" onclick="reopenMonthProfit('${m}')">🔓 فك التثبيت</button>`;
+  }
+  const cur = todayStr().slice(0,7);
+  if(m>=cur) return `<div style="font-size:11.5px;color:var(--muted);">شهر جارٍ (حي)</div>`;
+  return `<div><button class="btn ghost" onclick="closeMonthProfit('${m}')">🔒 تثبيت الشهر</button></div>`;
+}
 function renderMonthlyProfits(){
   const map = monthlyProfitsData();
   const months = Object.keys(map).sort().reverse();
@@ -3899,7 +4188,7 @@ function renderMonthlyProfits(){
       .map(c=>`<li>${esc(c.catName)}: ${fmtNum(c.qty)} قطعة — مبيعات ${fmtNum(c.sales)} — ربح ${fmtNum(c.profit)}</li>`).join("") || "<li>لا توجد أصناف</li>";
     return `
     <tr>
-      <td>${monthLabel(m)}</td><td>${fmtNum(row.qty)}</td><td>${fmt(row.sales)}</td>
+      <td>${monthLabel(m)}${monthLockCellHtml(m,row)}</td><td>${fmtNum(row.qty)}</td><td>${fmt(row.sales)}</td>
       <td class="ledger-flow ${row.profit>=0?'pos':'neg'}">${fmt(row.profit)}</td>
       <td>${fmt(row.delivery)}</td><td>${fmt(row.expenses)}</td>
       <td class="ledger-flow ${net>=0?'pos':'neg'}" style="font-weight:800;">${fmt(net)}</td>
@@ -5164,7 +5453,7 @@ function exportToExcel(){
     const purRows = [];
     state.purchaseInvoices.forEach(inv=> inv.items.forEach(it=> purRows.push({
       "رقم الفاتورة": inv.number, التاريخ: inv.date, البائع: inv.seller||"", المنتج: itemFamilyOf(it), التصنيف: itemSubOf(it), الصنف: it.catName, اللون: it.color||"",
-      السعر: it.price, العدد: it.qty, الإجمالي: it.total, "طريقة الدفع": paymentsSummary(inv.payments)
+      السعر: it.price, العدد: it.qty, الإجمالي: itemTotal(it), "طريقة الدفع": paymentsSummary(inv.payments)
     })));
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(purRows.length?purRows:[{ملاحظة:"لا توجد فواتير شراء بعد"}]), "فواتير الشراء");
 
