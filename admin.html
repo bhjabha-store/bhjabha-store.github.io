@@ -1107,7 +1107,47 @@ function attemptLogin(role){
   render();
 }
 async function forgotPassword(){
+  // عند الاتصال بالسحابة: لا إعادة ضبط إلا بعد التحقق من بريد وكلمة سر حساب المدير في Supabase
+  if(supabaseClient){ renderForgotPasswordVerify(); return; }
   if(!(await showCustomConfirm("سيتم إلغاء كلمتي مرور المدير والمشاهد الحاليتين، ويمكنك تعيين كلمات مرور جديدة لاحقاً من صفحة الحسابات. هل تريد المتابعة؟"))) return;
+  await resetRolePasswordsAndEnterAsAdmin();
+}
+function renderForgotPasswordVerify(){
+  const box = document.querySelector("#loginGate .login-box");
+  if(!box) return;
+  const cfg = getSupabaseConfig();
+  box.innerHTML = `
+    <div class="brand-mark">🔐</div>
+    <h2>إعادة ضبط كلمات المرور</h2>
+    <p>للتأكد أنك صاحب المتجر، أدخل بريد وكلمة سر حساب المدير في قاعدة البيانات السحابية (نفس حساب تسجيل الدخول للسحابة).</p>
+    <input type="email" id="resetEmail" placeholder="البريد الإلكتروني" value="${esc(cfg.email||'')}">
+    <input type="password" id="resetCloudPassword" placeholder="كلمة سر حساب السحابة">
+    <div class="role-btns">
+      <button class="btn-admin" onclick="confirmForgotPasswordCloud()">تحقق وأعد الضبط</button>
+      <button class="btn-viewer" onclick="cancelForgotPassword()">رجوع</button>
+    </div>
+    <div class="error" id="resetError"></div>`;
+}
+function cancelForgotPassword(){
+  const gate = document.getElementById("loginGate");
+  if(gate) gate.remove();
+  renderLoginGate();
+}
+async function confirmForgotPasswordCloud(){
+  const email = document.getElementById("resetEmail").value.trim();
+  const password = document.getElementById("resetCloudPassword").value;
+  const errEl = document.getElementById("resetError");
+  if(!email || !password){ errEl.textContent = "أدخل البريد الإلكتروني وكلمة السر"; return; }
+  try{
+    const { error } = await supabaseClient.auth.signInWithPassword({ email, password });
+    if(error) throw error;
+  }catch(e){
+    errEl.textContent = "فشل التحقق: " + (e && e.message ? e.message : e);
+    return;
+  }
+  await resetRolePasswordsAndEnterAsAdmin();
+}
+async function resetRolePasswordsAndEnterAsAdmin(){
   state.settings.adminPassword = "";
   state.settings.viewerPassword = "";
   await saveState();

@@ -477,13 +477,17 @@ async function lookupOrders(){
   if(!phone){ resultsEl.innerHTML = `<div class="section-hint">أدخل رقم الهاتف</div>`; return; }
   resultsEl.innerHTML = `<div class="loading" style="padding:16px;">جاري البحث...</div>`;
   try{
-    const { data, error } = await supabaseClient.from("customer_orders").select("*").eq("order_data->>phone1", phone).order("created_at",{ascending:false});
+    // دالة آمنة (supabase/security.sql) تعيد التاريخ والحالة والكميات فقط؛ إن لم تُنشأ بعد نرجع للطريقة القديمة
+    let { data, error } = await supabaseClient.rpc("track_orders", { p_phone: phone });
+    if(error && (error.code==="PGRST202" || error.code==="42883" || /could not find the function|does not exist/i.test(error.message||""))){
+      ({ data, error } = await supabaseClient.from("customer_orders").select("created_at,status,order_data").eq("order_data->>phone1", phone).order("created_at",{ascending:false}));
+      if(data) data = data.map(o=>({ created_at:o.created_at, status:o.status, items:((o.order_data||{}).items||[]).map(it=>({qty:it.qty, price:it.price})) }));
+    }
     if(error) throw error;
     if(!data || !data.length){ resultsEl.innerHTML = `<div class="section-hint">لا توجد طلبات بهذا الرقم</div>`; return; }
     const statusLabel = (s)=> s==="new" ? "⏳ قيد المراجعة" : (s==="imported" ? "✅ تم التأكيد" : "❌ تم الإلغاء");
     resultsEl.innerHTML = data.map(o=>{
-      const od = o.order_data || {};
-      const itemsTxt = (od.items||[]).map(it=>`${it.qty} × ${fmt(it.price)}`).join("، ");
+      const itemsTxt = (o.items||[]).map(it=>`${it.qty} × ${fmt(it.price)}`).join("، ");
       return `<div class="cart-line" style="flex-direction:column;align-items:flex-start;gap:4px;">
         <div style="display:flex;justify-content:space-between;width:100%;"><b>${new Date(o.created_at).toLocaleDateString("ar-LY")}</b><span>${statusLabel(o.status)}</span></div>
         <div style="font-size:12px;color:var(--muted);">${esc(itemsTxt)}</div>
