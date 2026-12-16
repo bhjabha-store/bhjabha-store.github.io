@@ -83,6 +83,7 @@ let supabaseClient = null;
 let courierData = { invoices: [], reps: [], companies: [] };
 let loggedInType = ""; // "rep" | "company"
 let loggedInName = "";
+let loggedInPin = ""; // يُحفظ في الذاكرة فقط لتحديث الطلبيات وإرسال التسويات
 let activeTab = "in_delivery"; // "in_delivery" | "delivered"
 let settlingId = null;
 let nonReceiptPromptId = null;
@@ -168,12 +169,41 @@ function applyOverrides(){
   });
   if(changed) setOverrides(overrides);
 }
+/* الدوال الآمنة في قاعدة البيانات (supabase/security.sql). إن لم تُنشأ بعد نرجع للطريقة القديمة حتى لا تتوقف البوابة */
+function isMissingDbFunction(error){
+  return !!error && (error.code==="PGRST202" || error.code==="42883" || /could not find the function|does not exist/i.test(error.message||""));
+}
+// يعيد {name, invoices} للمندوب صاحب الرقم السري، أو null إن كان الرقم خاطئاً
+async function fetchCourierDataForPin(pin){
+  const { data, error } = await supabaseClient.rpc("courier_login", { p_pin: pin });
+  if(!error) return data ? { name: data.name, invoices: data.invoices||[] } : null;
+  if(!isMissingDbFunction(error)) throw error;
+  const legacy = await supabaseClient.from("courier_invoices").select("data").eq("id","main").maybeSingle();
+  if(legacy.error) throw legacy.error;
+  const d = (legacy.data && legacy.data.data) ? legacy.data.data : { invoices: [], reps: [] };
+  const rep = (d.reps||[]).find(r=>r.pin===pin);
+  return rep ? { name: rep.name, invoices: (d.invoices||[]).filter(i=>i.courierName===rep.name && i.courierType==="rep") } : null;
+}
+// إرسال من المندوب عبر الدالة الآمنة، أو بالإدخال المباشر القديم إن لم تُنشأ الدالة بعد
+async function courierSubmit(kind, id, invoiceId, payload, legacyInsert){
+  const { data, error } = await supabaseClient.rpc("courier_submit", { p_pin: loggedInPin, p_kind: kind, p_id: id, p_invoice_id: invoiceId, p_payload: payload });
+  if(error && isMissingDbFunction(error)){
+    const res = await legacyInsert();
+    if(res.error) throw res.error;
+    return;
+  }
+  if(error) throw error;
+  if(data==="bad_pin") throw new Error("تغيّر رقمك السري — سجّل الخروج وادخل من جديد");
+  if(data==="not_yours") throw new Error("هذه الفاتورة لم تعد مسندة إليك — اضغط تحديث");
+  if(data!=="ok") throw new Error("رد غير متوقع من الخادم");
+}
 async function loadInvoices(){
+  if(!loggedInPin){ render(); return; }
   try{
-    const { data, error } = await supabaseClient.from("courier_invoices").select("data").eq("id","main").maybeSingle();
-    if(error) throw error;
-    const d = (data && data.data) ? data.data : { invoices: [], reps: [], companies: [] };
-    courierData = { invoices: d.invoices||[], reps: d.reps||[], companies: d.companies||[] };
+    const res = await fetchCourierDataForPin(loggedInPin);
+    if(!res){ alert("تغيّر رقمك السري — ادخل من جديد"); logout(); return; }
+    loggedInName = res.name;
+    courierData = { invoices: res.invoices, reps: [], companies: [] };
     applyOverrides();
     render();
   }catch(e){
@@ -309,8 +339,8 @@ async function submitNonReceipt(invId){
   if(!reason){ alert("يرجى كتابة سبب عدم الاستلام"); return; }
   try{
     const id = "crt_" + Date.now() + Math.random().toString(36).slice(2,8);
-    const { error } = await supabaseClient.from("courier_returns").insert({ id, invoice_id: invId, returned: true, delivery_fee_note: reason });
-    if(error) throw error;
+    await courierSubmit("return", id, invId, { returned: true, note: reason },
+      ()=>supabaseClient.from("courier_returns").insert({ id, invoice_id: invId, returned: true, delivery_fee_note: reason }));
     const inv = courierData.invoices.find(i=>i.id===invId);
     if(inv) inv.nonReceiptReason = reason;
     saveOverride(invId, {nonReceiptReason: reason});
@@ -328,8 +358,8 @@ async function submitNonReceipt(invId){
 async function revertNonReceiptCourier(invId){
   try{
     const id = "crt_" + Date.now() + Math.random().toString(36).slice(2,8);
-    const { error } = await supabaseClient.from("courier_returns").insert({ id, invoice_id: invId, returned: false, delivery_fee_note: "" });
-    if(error) throw error;
+    await courierSubmit("return", id, invId, { returned: false, note: "" },
+      ()=>supabaseClient.from("courier_returns").insert({ id, invoice_id: invId, returned: false, delivery_fee_note: "" }));
     const inv = courierData.invoices.find(i=>i.id===invId);
     if(inv) inv.nonReceiptReason = "";
     saveOverride(invId, {nonReceiptReason: ""});
@@ -358,15 +388,20 @@ function renderDeliveredSummary(inv){
 }
 
 function setTab(tab){ activeTab = tab; render(); }
-function logout(){ loggedInName = ""; loggedInType = ""; settlingId = null; nonReceiptPromptId = null; render(); }
+function logout(){ loggedInName = ""; loggedInPin = ""; loggedInType = ""; courierData = { invoices: [], reps: [], companies: [] }; settlingId = null; nonReceiptPromptId = null; render(); }
 async function refreshData(){
   await loadInvoices();
 }
 async function loginWithPin(){
   const pin = (document.getElementById("pinInput").value||"").trim();
-  const rep = courierData.reps.find(r=>r.pin===pin);
-  if(!rep){ alert("رقم سري غير صحيح"); return; }
-  loggedInType = "rep"; loggedInName = rep.name; activeTab = "in_delivery";
+  if(!pin){ alert("أدخل رقمك السري"); return; }
+  let res;
+  try{ res = await fetchCourierDataForPin(pin); }
+  catch(e){ alert("تعذّر الدخول: " + (e && e.message ? e.message : e)); return; }
+  if(!res){ alert("رقم سري غير صحيح"); return; }
+  loggedInType = "rep"; loggedInName = res.name; loggedInPin = pin; activeTab = "in_delivery";
+  courierData = { invoices: res.invoices, reps: [], companies: [] };
+  applyOverrides();
   render();
 }
 
@@ -478,8 +513,8 @@ async function cancelSettlementCourier(invId){
   if(!inv) return;
   try{
     const id = "cs_" + Date.now() + Math.random().toString(36).slice(2,8);
-    const { error } = await supabaseClient.from("courier_settlements").insert({ id, invoice_id: invId, settlement_data: {cancelled:true}, status: "new" });
-    if(error) throw error;
+    await courierSubmit("settlement", id, invId, {cancelled:true},
+      ()=>supabaseClient.from("courier_settlements").insert({ id, invoice_id: invId, settlement_data: {cancelled:true}, status: "new" }));
     inv.deliveryStage = "in_delivery";
     inv.courierResolution = null;
     saveOverride(invId, { deliveryStage: "in_delivery", courierResolution: null });
@@ -494,6 +529,12 @@ async function submitSettlement(invId){
   const inv = courierData.invoices.find(i=>i.id===invId);
   const deliveryPriceFinal = inv ? (inv.deliveryPrice||0) : 0;
   const soldTotal = settleItems.reduce((s,it)=>s+it.price*it.soldQty,0);
+  const paidTotal = soldTotal>0 ? settlePayments.reduce((s,p)=>s+(Number(p.amount)||0),0) : 0;
+  const shortfall = soldTotal>0 ? Math.max(0, Math.round((soldTotal-paidTotal)*100)/100) : 0;
+  if(shortfall>0.01){
+    const ok = confirm(`⚠ المبلغ المستلم (${fmt(paidTotal)}) أقل من إجمالي المبيعات (${fmt(soldTotal)}) بفارق ${fmt(shortfall)}.\n\nهل تريد إرسال التسوية رغم ذلك؟`);
+    if(!ok) return;
+  }
   const settlementData = {
     items: settleItems.map(it=>({catId:it.catId, color:it.color, soldQty:it.soldQty, price:it.price})),
     payments: soldTotal>0 ? settlePayments.slice() : [],
@@ -501,8 +542,8 @@ async function submitSettlement(invId){
   };
   try{
     const id = "cs_" + Date.now() + Math.random().toString(36).slice(2,8);
-    const { error } = await supabaseClient.from("courier_settlements").insert({ id, invoice_id: invId, settlement_data: settlementData, status: "new" });
-    if(error) throw error;
+    await courierSubmit("settlement", id, invId, settlementData,
+      ()=>supabaseClient.from("courier_settlements").insert({ id, invoice_id: invId, settlement_data: settlementData, status: "new" }));
     const inv = courierData.invoices.find(i=>i.id===invId);
     if(inv){
       inv.deliveryStage = "delivered";
@@ -521,7 +562,8 @@ async function submitSettlement(invId){
     sendAdminTelegramNotification(
       `${emoji} <b>الفاتورة #${inv?inv.number:"-"} — ${statusLabel}</b>\n` +
       `👤 المندوب: ${loggedInName}\n` +
-      `💰 المبلغ: ${fmt(soldTotal)}`
+      `💰 المبلغ: ${fmt(soldTotal)}` +
+      (shortfall>0.01 ? `\n⚠ المستلم أقل من المبيعات بـ ${fmt(shortfall)}` : "")
     );
     alert("تم إرسال التسوية بنجاح ✅ سيراجعها صاحب المتجر قريباً");
   }catch(e){
