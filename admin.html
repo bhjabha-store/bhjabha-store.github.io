@@ -310,6 +310,48 @@ const ACCOUNT_LABELS = { cash:"كاش", card:"بطاقة مصرفية", transfer
 function normalizeAccountKey(a){ return a==="transfer" ? "transfers" : (ACCOUNT_LABELS[a] ? a : "cash"); }
 function normalizePayments(payments){ return (payments||[]).map(p=>Object.assign({}, p, {account: normalizeAccountKey(p.account)})); }
 
+/* ==================== الدفعات المقدمة ====================
+   مبلغ يحوّله الزبون قبل التسوية (والفاتورة معلقة أو قيد التوصيل). يدخل رصيد الحساب يوم استلامه
+   حتى يطابق رصيد المنظومة رصيد البنك. عند التسوية يُحسب من المبلغ المطلوب ولا يُكرَّر.
+   inv.prepayments = [{id, date, account, amount, fee}] — الإرجاع للزبون يُسجَّل بمبلغ سالب (refund:true). */
+function invoicePrepaidTotal(inv){
+  return Math.round(((inv && inv.prepayments)||[]).reduce((s,p)=>s+(Number(p.amount)||0),0)*100)/100;
+}
+function prepaymentsFlowForAccount(key){
+  let inn = 0;
+  state.pendingInvoices.forEach(inv=>{
+    (inv.prepayments||[]).forEach(p=>{ if(p.account===key) inn += (Number(p.amount)||0) - (Number(p.fee)||0); });
+  });
+  return inn;
+}
+function prepaymentsSummary(inv){
+  return (inv.prepayments||[]).filter(p=>!p.refund).map(p=>`${ACCOUNT_LABELS[p.account]}: ${fmtNum(p.amount)}`).join(" + ");
+}
+/* يسأل إن كان المبلغ الزائد/كل المبلغ المقدم قد أُرجع للزبون؛ إن نعم يُخصم من الحسابات (من آخر دفعة فالأقدم) */
+async function settlePrepaidExcess(inv, excess, contextLabel){
+  excess = Math.round(excess*100)/100;
+  if(!(excess>0.009)) return;
+  const yes = await showCustomConfirm(`الفاتورة #${inv.number}: الزبون دفع مقدماً ${fmtNum(invoicePrepaidTotal(inv))}، والزائد عن المطلوب ${fmtNum(excess)} (${contextLabel}).\n\nهل أرجعت هذا المبلغ (${fmtNum(excess)}) للزبون؟\n\n• نعم: يُخصم من الحساب الذي استُلم فيه.\n• لا: يبقى في الحساب كرصيد للزبون.`);
+  if(!yes){
+    logActivity(`الفاتورة #${inv.number}: بقي ${fmtNum(excess)} من الدفعة المقدمة في الحساب كرصيد للزبون ${inv.phone1||""}`);
+    return;
+  }
+  let left = excess;
+  const positives = (inv.prepayments||[]).filter(p=>!p.refund).slice().reverse();
+  const byAccount = {};
+  (inv.prepayments||[]).forEach(p=>{ byAccount[p.account] = (byAccount[p.account]||0) + (Number(p.amount)||0); });
+  for(const p of positives){
+    if(left<=0.009) break;
+    const avail = Math.max(0, Math.round((byAccount[p.account]||0)*100)/100);
+    const take = Math.min(left, avail);
+    if(take<=0.009) continue;
+    inv.prepayments.push({id:"pp_"+Date.now()+Math.random().toString(36).slice(2,6), date: todayStr(), account: p.account, amount: -take, fee: 0, refund: true});
+    byAccount[p.account] -= take;
+    left = Math.round((left-take)*100)/100;
+  }
+  logActivity(`إرجاع ${fmtNum(excess)} من الدفعة المقدمة للزبون — الفاتورة #${inv.number}`);
+}
+
 const COLOR_ORDER = ["أسود", "أبيض ثلجي", "أبيض", "اوف وايت", "سكري", "سكري داكن", "أزرق كحلي داكن", "أزرق كحلي 1", "أزرق كحلي 2", "ازرق حبري", "أزرق سحابي داكن", "أزرق سحابي", "أزرق ملكي", "أزرق نيلي", "سماوي", "سماوي هافت", "أخضر بترولي", "أخضر بترولي ناصع", "زيتوني داكن", "زيتوني جيشي", "زيتي", "تركوازي داكن", "تركوازي", "تيفاني", "فستقي", "فسفوري", "زرعي", "أحمر دم غزال داكن", "أحمر دم غزال", "عنابي داكن", "عنابي", "حني داكن", "وقيدي", "وردي داكن", "وردي درجة متوسطة", "وردي هافت", "وردي هافت1", "موف داكن", "موف", "موف حلو", "موف هادي", "موف غريب", "بنفسجي", "قهوي داكن  كحلي", "قهوي داكن 1", "قهوي داكن 2", "قهوي", "قهوي حلو1", "قهوي حلو2", "كاكاوي", "كابتشينو", "قرفي", "قرفي هافت", "بيج داكن بزاري", "بيج غامق", "بيج هافت", "بيج رملي", "بيج رملي1", "رصاصي داكن  كحلي", "رصاصي داكن", "رصاصي داكن غونتشي", "رصاصي درجة متوسط1", "رصاصي درجة متوسط2", "رصاصي درجة متوسط3", "رصاصي درجة متوسط4", "رصاصي هافت", "درجات محيرة", "أزرق كحلي", "وردي هافت2", "أزرق حبري", "أزرق سحابي2", "أخضر زيتوني داكن", "أخضر زيتوني", "موف داكن جدا", "رصاصي داكن كحلي"];
 function colorCatalog(){
   try{ if(typeof state!=="undefined" && state && Array.isArray(state.colorCatalog) && state.colorCatalog.length) return state.colorCatalog; }catch(e){}
@@ -1727,7 +1769,7 @@ function accountBalance(key){
   if(key==="cash"){ manual = sumBy(acc.income,"amount") - sumBy(acc.fees,"amount"); }
   else if(key==="card"){ manual = sumBy(acc.income,"amount") - sumBy(acc.fees,"amount"); }
   else if(key==="transfers"){ manual = sumBy(acc.orders,"amount") + sumBy(acc.income,"amount") - sumBy(acc.outgoing,"amount") - sumBy(acc.fees,"amount"); }
-  const flow = invoiceFlowForAccount(key) + expensesFlowForAccount(key) + cashWithdrawnFlowForAccount(key) + deliveryFlowForAccount(key) + internalTransferFlowForAccount(key);
+  const flow = invoiceFlowForAccount(key) + prepaymentsFlowForAccount(key) + expensesFlowForAccount(key) + cashWithdrawnFlowForAccount(key) + deliveryFlowForAccount(key) + internalTransferFlowForAccount(key);
   return (acc.base.opening||0) + manual + flow;
 }
 function accountLedger(key){
@@ -1768,6 +1810,15 @@ function accountLedger(key){
         if(key==='card' && inv.cardFeeApplied){ amt -= (Number(inv.cardFeeAmount)||0); label += ` (بعد خصم عمولة ${fmtNum(inv.cardFeeAmount)})`; }
         push(inv.resolvedDate||inv.date, label, amt);
       }
+    });
+  });
+  state.pendingInvoices.forEach(inv=>{
+    (inv.prepayments||[]).forEach(p=>{
+      if(p.account!==key) return;
+      const amt = (Number(p.amount)||0) - (Number(p.fee)||0);
+      const label = p.refund ? `إرجاع دفعة مقدمة للزبون — فاتورة ${cityGroupLabel(inv.cityGroup)} #${inv.number}`
+        : `دفعة مقدمة — فاتورة ${cityGroupLabel(inv.cityGroup)} #${inv.number}${p.fee?` (بعد خصم عمولة ${fmtNum(p.fee)})`:""}`;
+      push(p.date, label, amt);
     });
   });
   state.accounts.expenses.entries.forEach(e=>{ if((e.account||"cash")===key) push(e.date, `مصروف مشروع: ${e.type||""}`, -(Number(e.amount)||0)); });
@@ -2916,7 +2967,7 @@ function onPuSubChange(subId){
   document.getElementById("pu_item_cat").innerHTML = items.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join("");
 }
 function paymentsSummary(payments){
-  return payments.map(p=>`${ACCOUNT_LABELS[p.account]}: ${fmtNum(p.amount)}`).join(" + ");
+  return (payments||[]).map(p=>`${ACCOUNT_LABELS[p.account]}${p.prepaid?" (مقدماً)":""}: ${fmtNum(p.amount)}`).join(" + ");
 }
 
 /* ==================== PURCHASES PAGE (multi-item invoice) ==================== */
@@ -3193,7 +3244,7 @@ function allSalesRecordsForDisplay(){
       id: inv.id, number: inv.number, cityGroup: inv.cityGroup, date: inv.resolvedDate||inv.date, phone1: inv.phone1, phone2: inv.phone2, city: inv.city,
       zone: inv.zone, otherCityName: inv.otherCityName, otherZone: inv.otherZone,
       totalAmount: soldItems.reduce((s,it)=>s+Math.round(it.price*it.soldQty*100)/100,0),
-      payments: inv.payments||[], cardFeeApplied: inv.cardFeeApplied, cardFeeAmount: inv.cardFeeAmount,
+      payments: (inv.prepayments||[]).filter(p=>!p.refund).map(p=>({account:p.account, amount:p.amount, prepaid:true})).concat(inv.payments||[]), cardFeeApplied: inv.cardFeeApplied, cardFeeAmount: inv.cardFeeAmount,
       items: soldItems.map(it=>({catId:it.catId, catName:it.catName, color:it.color, price:it.price, qty:it.soldQty, total:Math.round(it.price*it.soldQty*100)/100})),
       source: "فاتورة مبدئية", statusLabel: inv.status==="returned" ? "مرتجعة بالكامل" : (inv.returnedNote && inv.returnedNote.startsWith("مرتجع جزئي") ? "مرتجع جزئي" : null), isCancelled: false
     });
@@ -3378,6 +3429,24 @@ async function deletePendingInvoice(id){
   if(!(await showCustomConfirm("حذف هذه الفاتورة نهائياً؟ (ستعود أي كمية محجوزة أو مباعة ضمنها إلى المخزون المتاح)"))) return;
   const inv = state.pendingInvoices.find(i=>i.id===id);
   if(inv){
+    // الدفعة المقدمة: إما أُرجعت للزبون (تُحذف مع الفاتورة)، أو تبقى في الحساب كإدخال يدوي حتى لا يتغير الرصيد
+    const prepaid = invoicePrepaidTotal(inv);
+    if(prepaid>0.009){
+      const refunded = await showCustomConfirm(`على هذه الفاتورة دفعة مقدمة ${fmtNum(prepaid)}.\n\nهل أرجعتها للزبون؟\n\n• نعم: تُخصم من الحساب مع حذف الفاتورة.\n• لا: تبقى في الحساب كإدخال يدوي (رصيد للزبون).`);
+      if(!refunded){
+        const byAccount = {};
+        inv.prepayments.forEach(p=>{ byAccount[p.account] = (byAccount[p.account]||0) + (Number(p.amount)||0) - (Number(p.fee)||0); });
+        Object.keys(byAccount).forEach(acc=>{
+          const amount = Math.round(byAccount[acc]*100)/100;
+          if(!(amount>0.009) || !state.accounts[acc] || !state.accounts[acc].income) return;
+          const label = `دفعة مقدمة من الفاتورة المحذوفة #${inv.number} — رصيد للزبون ${inv.phone1||""}`;
+          state.accounts[acc].income.push({date: todayStr(), amount, type: label, notes: label});
+        });
+        logActivity(`حذف الفاتورة #${inv.number} — بقيت دفعتها المقدمة (${fmtNum(prepaid)}) في الحساب كرصيد للزبون`);
+      } else {
+        logActivity(`حذف الفاتورة #${inv.number} — أُرجعت دفعتها المقدمة (${fmtNum(prepaid)}) للزبون`);
+      }
+    }
     inv.items.forEach(it=>{
       const sold = it.soldQty||0;
       if(sold>0 && it.color){
@@ -3512,6 +3581,7 @@ async function cancelOrder(id){
     }
   }
 
+  await settlePrepaidExcess(inv, invoicePrepaidTotal(inv), "الطلبية أُلغيت");
   inv.status = "cancelled";
   inv.deliveryStage = "pending";
   inv.cancelledDate = todayStr();
@@ -3616,11 +3686,13 @@ function addResolvePayment(){
   const account = document.getElementById("rs_pay_account").value;
   const amount = parseFloat(document.getElementById("rs_pay_amount").value);
   if(!amount || amount<=0){ alert("يرجى إدخال قيمة دفع صحيحة أكبر من صفر"); return; }
-  const soldTotal = Math.round(resolveSoldTotal()*100)/100;
+  const resolveInv = state.pendingInvoices.find(i=>i.id===(resolvingPendingId||manualSettleInvoiceId));
+  const prepaidNow = invoicePrepaidTotal(resolveInv);
+  const soldTotal = Math.round(Math.max(0, resolveSoldTotal()-prepaidNow)*100)/100;
   const alreadyPaid = Math.round(resolveDraftPayments.reduce((s,p)=>s+(Number(p.amount)||0),0)*100)/100;
   if(Math.round((alreadyPaid+amount)*100)/100 > soldTotal + 0.01){
     const remaining = Math.round((soldTotal-alreadyPaid)*100)/100;
-    alert(`هذا المبلغ يتجاوز إجمالي المُباع فعلياً (${fmtNum(soldTotal)}). المتبقي المسموح به: ${fmtNum(Math.max(0,remaining))}`);
+    alert(`هذا المبلغ يتجاوز المطلوب${prepaidNow>0?" بعد خصم الدفعة المقدمة ("+fmtNum(prepaidNow)+")":""} (${fmtNum(soldTotal)}). المتبقي المسموح به: ${fmtNum(Math.max(0,remaining))}`);
     return;
   }
   resolveDraftPayments.push({account, amount});
@@ -3643,12 +3715,13 @@ function creditPendingDeliveryFee(pending){
     logActivity(`قيمة توصيل الفاتورة #${pending.number} (${fmtNum(effectiveDeliveryPrice)}) تبقى لدى ${pending.courierName||"المندوب/الشركة"} ولم تُضف لحساب المتجر`);
   }
 }
-function finalizePendingInvoice(){
+async function finalizePendingInvoice(){
   const pending = state.pendingInvoices.find(i=>i.id===resolvingPendingId);
   if(!pending) return;
   const soldTotal = Math.round(resolveSoldTotal()*100)/100;
   const paid = Math.round(resolveDraftPayments.reduce((s,p)=>s+(Number(p.amount)||0),0)*100)/100;
   const anySold = resolveDraftItems.some(it=>it.soldQty>0);
+  const prepaid = invoicePrepaidTotal(pending);
 
   if(!anySold){
     pending.items.forEach((oldIt,i)=>{
@@ -3664,13 +3737,23 @@ function finalizePendingInvoice(){
     pending.resolvedDate = todayStr();
     pending.returnedNote = "تم إرجاع الفاتورة بالكامل — لا يوجد بيع، والكمية عادت إلى المخزون المتاح";
     logActivity(`إرجاع الفاتورة #${pending.number} بالكامل`);
+    await settlePrepaidExcess(pending, prepaid, "الفاتورة مرتجعة بالكامل");
     creditPendingDeliveryFee(pending);
     resolvingPendingId = null; resolveDraftItems = []; resolveDraftPayments = []; resolveDeliveryAccount = "cash"; resolveDeliveryAmount = 0;
     saveState(); render();
     autoPublishCourierInvoices();
     return;
   }
-  if(Math.abs(soldTotal-paid) > 0.01){ alert(`إجمالي المُباع فعلياً ${fmtNum(soldTotal)} لا يساوي إجمالي المدفوع ${fmtNum(paid)}. يرجى تعديل طرق الدفع.`); return; }
+  const dueAfterPrepaid = Math.round(Math.max(0, soldTotal-prepaid)*100)/100;
+  if(Math.abs(dueAfterPrepaid-paid) > 0.01){
+    alert(prepaid>0
+      ? `إجمالي المُباع فعلياً ${fmtNum(soldTotal)} − الدفعة المقدمة ${fmtNum(Math.min(prepaid,soldTotal))} = ${fmtNum(dueAfterPrepaid)}، لكن المدفوع المُدخل ${fmtNum(paid)}. يرجى تعديل طرق الدفع.`
+      : `إجمالي المُباع فعلياً ${fmtNum(soldTotal)} لا يساوي إجمالي المدفوع ${fmtNum(paid)}. يرجى تعديل طرق الدفع.`);
+    return;
+  }
+  if(prepaid > soldTotal + 0.009){
+    await settlePrepaidExcess(pending, prepaid-soldTotal, "بسبب المرتجع الجزئي");
+  }
 
   resolveDraftItems.forEach((newIt, i)=>{
     const oldIt = pending.items[i];
@@ -3719,7 +3802,9 @@ function renderResolveScreen(){
   {
       const soldTotal = resolveSoldTotal();
       const paid = resolveDraftPayments.reduce((s,p)=>s+(Number(p.amount)||0),0);
-      const remaining = Math.round((soldTotal-paid)*100)/100;
+      const prepaidRs = invoicePrepaidTotal(pending);
+      const remaining = Math.round((Math.max(0, soldTotal-prepaidRs)-paid)*100)/100;
+      const prepaidLine = prepaidRs>0 ? `<div class="hint-box hint-ok">💳 دفعة مقدمة مسجّلة مسبقاً: <b>${fmt(prepaidRs)}</b> (${esc(prepaymentsSummary(pending))}) — مُضافة للحساب ولا تُدخل مرة أخرى. أدخل الباقي فقط.${prepaidRs>soldTotal+0.009?` ⚠ الدفعة المقدمة أكبر من المُباع بـ ${fmt(prepaidRs-soldTotal)} — سيُسأل عن إرجاعها عند التأكيد.`:""}</div>` : "";
       const cardPortionPreview = resolveDraftPayments.filter(p=>p.account==='card').reduce((s,p)=>s+(Number(p.amount)||0),0);
       const feePreview = Math.round(cardPortionPreview*0.01*100)/100;
       const feeHint = cardPortionPreview>0
@@ -3752,6 +3837,7 @@ function renderResolveScreen(){
           ${soldTotal>0 ? `
           <div class="draft-box" style="margin-top:16px;">
             <div class="section-title" style="font-size:13px;">💰 طريقة الدفع للجزء المُباع فقط</div>
+            ${prepaidLine}
             ${feeHint}
             <div class="form-row">
               <div class="field"><label>الحساب</label><select id="rs_pay_account">${accountOptionsHtml('cash')}</select></div>
@@ -3764,7 +3850,7 @@ function renderResolveScreen(){
             <div class="total-line"><span>إجمالي المدفوع</span><span>${fmt(paid)}</span></div>
             <div class="total-line" style="color:${remaining===0?'var(--teal)':'var(--danger)'};"><span>المتبقي</span><span>${fmt(remaining)}</span></div>
           </div>` : `
-          <div class="hint-box" style="background:#FCEBD9;color:#B8600F;font-weight:700;margin-top:16px;">🟠 هذه الفاتورة مرتجعة بالكامل — لا حاجة لإدخال طريقة الدفع، يكفي فقط تأكيد قيمة التوصيل أدناه إن وُجدت</div>`}
+          <div class="hint-box" style="background:#FCEBD9;color:#B8600F;font-weight:700;margin-top:16px;">🟠 هذه الفاتورة مرتجعة بالكامل — لا حاجة لإدخال طريقة الدفع، يكفي فقط تأكيد قيمة التوصيل أدناه إن وُجدت${prepaidRs>0?`<br>💳 عليها دفعة مقدمة ${fmt(prepaidRs)} — سيُسأل عن إرجاعها للزبون عند التأكيد.`:""}</div>`}
 
           ${(()=>{
             const effPrice = (pending.courierResolution && pending.courierResolution.deliveryPriceFinal!==undefined && pending.courierResolution.deliveryPriceFinal!==null) ? pending.courierResolution.deliveryPriceFinal : pending.deliveryPrice;
@@ -3838,6 +3924,7 @@ function renderManualSettleScreen(){
         </div>
         <div class="draft-box" style="margin-top:14px;">
           <div class="section-title" style="font-size:13px;">💰 طريقة الدفع التي أبلغ بها المندوب</div>
+          ${invoicePrepaidTotal(inv)>0 ? `<div class="hint-box hint-ok">💳 الزبون دفع مقدماً ${fmt(invoicePrepaidTotal(inv))} — أدخل فقط ما استلمه المندوب (الباقي).</div>` : ""}
           <div class="form-row">
             <div class="field"><label>الحساب</label><select id="rs_pay_account">${accountOptionsHtml('cash')}</select></div>
             <div class="field"><label>المبلغ</label><input type="number" step="0.01" id="rs_pay_amount"></div>
@@ -3857,6 +3944,81 @@ function renderManualSettleScreen(){
   }
 }
 
+let prepayingInvoiceId = null;
+function prepaidCellHtml(inv){
+  const prepaid = invoicePrepaidTotal(inv);
+  if(!(prepaid>0.009)) return "";
+  const rest = Math.max(0, Math.round((inv.totalAmount-prepaid)*100)/100);
+  return `<div style="font-size:11px;color:var(--teal);font-weight:700;margin-top:3px;">💳 مقدماً: ${fmt(prepaid)}</div><div style="font-size:11px;color:var(--muted);">المتبقي: ${fmt(rest)}</div>`;
+}
+function startPrepayment(id){
+  if(currentRole==="viewer"){ alert("وضع المشاهدة فقط لا يسمح بتسجيل الدفعات."); return; }
+  prepayingInvoiceId = id; render();
+}
+function cancelPrepayment(){ prepayingInvoiceId = null; render(); }
+async function savePrepayment(){
+  const inv = state.pendingInvoices.find(i=>i.id===prepayingInvoiceId);
+  if(!inv) return;
+  const account = document.getElementById("pp_account").value;
+  const amount = Math.round((parseFloat(document.getElementById("pp_amount").value)||0)*100)/100;
+  const date = document.getElementById("pp_date").value || todayStr();
+  if(!(amount>0)){ alert("يرجى إدخال مبلغ صحيح أكبر من صفر"); return; }
+  const already = invoicePrepaidTotal(inv);
+  if(already+amount > inv.totalAmount + 0.01){
+    alert(`المبلغ أكبر من قيمة الفاتورة. قيمة الأصناف ${fmtNum(inv.totalAmount)}، والمدفوع مقدماً حتى الآن ${fmtNum(already)}، فالحد الأقصى المسموح ${fmtNum(Math.max(0,inv.totalAmount-already))}.\n\n(قيمة التوصيل تُسجَّل كالمعتاد عند التسوية.)`);
+    return;
+  }
+  const fee = account==="card" ? Math.round(amount*0.01*100)/100 : 0;
+  if(!inv.prepayments) inv.prepayments = [];
+  inv.prepayments.push({id:"pp_"+Date.now()+Math.random().toString(36).slice(2,6), date, account, amount, fee});
+  logActivity(`دفعة مقدمة ${fmtNum(amount)} على الفاتورة #${inv.number} في حساب "${ACCOUNT_LABELS[account]}"${fee?` (عمولة ${fmtNum(fee)})`:""}`);
+  await saveState();
+  render();
+  await autoPublishCourierInvoices();
+}
+async function removePrepayment(invId, ppId){
+  const inv = state.pendingInvoices.find(i=>i.id===invId);
+  if(!inv || !inv.prepayments) return;
+  const p = inv.prepayments.find(x=>x.id===ppId);
+  if(!p) return;
+  if(!(await showCustomConfirm(`حذف هذه الدفعة (${fmtNum(p.amount)} — ${ACCOUNT_LABELS[p.account]})؟ استخدم الحذف فقط لتصحيح إدخال خاطئ، وسيُخصم المبلغ من رصيد الحساب.`))) return;
+  inv.prepayments = inv.prepayments.filter(x=>x.id!==ppId);
+  logActivity(`حذف دفعة مقدمة ${fmtNum(p.amount)} من الفاتورة #${inv.number}`);
+  await saveState();
+  render();
+  await autoPublishCourierInvoices();
+}
+function renderPrepaymentScreen(){
+  if(!prepayingInvoiceId) return null;
+  const inv = state.pendingInvoices.find(i=>i.id===prepayingInvoiceId);
+  if(!inv){ prepayingInvoiceId = null; return null; }
+  const prepaid = invoicePrepaidTotal(inv);
+  const rows = (inv.prepayments||[]).map(p=>`
+    <tr><td>${fmtDate(p.date)}</td><td><span class="tag ${accountTagClass(p.account)}">${ACCOUNT_LABELS[p.account]}</span></td>
+      <td style="${p.refund?'color:var(--danger);':''}">${fmt(p.amount)}${p.refund?" (إرجاع للزبون)":""}${p.fee?` <span class="tag">عمولة ${fmtNum(p.fee)}</span>`:""}</td>
+      <td>${p.refund?"":`<button class="btn ghost" onclick="removePrepayment('${inv.id}','${p.id}')">حذف</button>`}</td></tr>`).join("")
+    || `<tr><td colspan="4" class="empty-row">لا توجد دفعات مقدمة بعد</td></tr>`;
+  return `
+    <div class="section">
+      <div class="section-title">💳 دفعة مقدمة — الفاتورة ${cityGroupLabel(inv.cityGroup)} #${inv.number}</div>
+      <div class="section-hint">سجّل هنا المبلغ الذي حوّله الزبون قبل التسليم. يُضاف لرصيد الحساب فوراً (ليطابق البنك)، ويُخصم تلقائياً من المطلوب عند التسوية، ويظهر للمندوب أن المطلوب تحصيله هو الباقي فقط.</div>
+      <div class="total-line"><span>قيمة الأصناف</span><span>${fmt(inv.totalAmount)}</span></div>
+      <div class="total-line"><span>المدفوع مقدماً</span><span>${fmt(prepaid)}</span></div>
+      <div class="total-line" style="color:var(--teal);"><span>المتبقي على الزبون (بدون التوصيل)</span><span>${fmt(Math.max(0, inv.totalAmount-prepaid))}</span></div>
+      <div class="form-row" style="margin-top:10px;">
+        <div class="field"><label>الحساب</label><select id="pp_account">${accountOptionsHtml('transfers')}</select></div>
+        <div class="field"><label>المبلغ</label><input type="number" step="0.01" id="pp_amount" value="${Math.max(0, Math.round((inv.totalAmount-prepaid)*100)/100)}"></div>
+        <div class="field"><label>تاريخ الاستلام</label><input type="date" id="pp_date" value="${todayStr()}"></div>
+      </div>
+      <div style="display:flex;gap:10px;">
+        <button class="btn gold" onclick="savePrepayment()">💾 تسجيل الدفعة</button>
+        <button class="btn ghost" onclick="cancelPrepayment()">رجوع</button>
+      </div>
+      <div class="table-wrap" style="margin-top:12px;max-height:200px;">
+        <table><thead><tr><th>التاريخ</th><th>الحساب</th><th>المبلغ</th><th></th></tr></thead><tbody>${rows}</tbody></table>
+      </div>
+    </div>`;
+}
 function renderPendingPage(){
   if(currentRole==="viewer" && resolvingPendingId){ resolvingPendingId = null; resolveDraftItems = []; resolveDraftPayments = []; }
   if(currentRole==="viewer" && assigningInvoiceId){ assigningInvoiceId = null; }
@@ -3913,6 +4075,8 @@ function renderPendingPage(){
 
   const ms = renderManualSettleScreen();
   if(ms) return ms;
+  const pp = renderPrepaymentScreen();
+  if(pp) return pp;
 
   const itemsRows = pdDraftItems.map((it,i)=>`
     ${draftRowHtml('pd', it, i)}`
@@ -3935,9 +4099,9 @@ function renderPendingPage(){
     return `
     <tr style="${inv.status==='shortage'?'background:var(--danger-soft);':''}"><td><span class="invoice-badge">${cityGroupLabel(inv.cityGroup)} #${inv.number}</span></td><td>${fmtDate(inv.date)}</td><td>${esc(inv.phone1||"-")}${inv.phone2?" / "+esc(inv.phone2):""}</td>
       <td>${esc(loc.city)}</td><td>${esc(loc.zone)}</td><td>${esc(loc.address)}</td>
-      <td>${fmtNum(qty)}</td><td>${fmt(inv.totalAmount)}</td><td>${statusTag(inv.status)}</td>
+      <td>${fmtNum(qty)}</td><td>${fmt(inv.totalAmount)}${prepaidCellHtml(inv)}</td><td>${statusTag(inv.status)}</td>
       <td><details><summary>عرض (${inv.items.length})</summary><ul>${itemsHtml}</ul></details></td>
-      <td style="display:flex;gap:6px;flex-wrap:wrap;">${actionBtn}<button class="btn ghost viewer-safe" onclick="editPendingInvoice('${inv.id}')">✎ تعديل</button><button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost viewer-safe" onclick="deletePendingInvoice('${inv.id}')">حذف</button></td></tr>`;
+      <td style="display:flex;gap:6px;flex-wrap:wrap;">${actionBtn}<button class="btn ghost" onclick="startPrepayment('${inv.id}')">💳 دفعة مقدمة</button><button class="btn ghost viewer-safe" onclick="editPendingInvoice('${inv.id}')">✎ تعديل</button><button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost viewer-safe" onclick="deletePendingInvoice('${inv.id}')">حذف</button></td></tr>`;
   }).join("") || `<tr><td colspan="10" class="empty-row">لا توجد فواتير معلقة في هذا التصنيف</td></tr>`;
   const pendingRowsTripoli = buildPendingRows(pendingList.filter(i=>i.cityGroup==="tripoli"));
   const pendingRowsOther = buildPendingRows(pendingList.filter(i=>i.cityGroup==="other"));
@@ -4046,6 +4210,8 @@ function renderInDeliveryPage(){
   if(ms) return ms;
   const rs = renderResolveScreen();
   if(rs) return rs;
+  const pp = renderPrepaymentScreen();
+  if(pp) return pp;
 
   const inDeliveryList = state.pendingInvoices.filter(i=>(i.status==="pending"||i.status==="shortage") && i.deliveryStage==="in_delivery").slice().sort(invNewestFirst);
 
@@ -4055,15 +4221,16 @@ function renderInDeliveryPage(){
     const nonReceipt = !!inv.nonReceiptReason;
     const nameCell = showCourierName ? `<td>${esc(inv.courierName||"-")}</td>` : "";
     const returnBadge = nonReceipt ? `<div style="color:var(--danger);font-weight:800;font-size:11.5px;margin-bottom:4px;">🔴 عدم استلام الزبون — ${esc(inv.nonReceiptReason)}</div>` : "";
-    const actionButtons = nonReceipt
+    const prepayBtn = `<button class="btn ghost" onclick="startPrepayment('${inv.id}')">💳 دفعة مقدمة</button>`;
+    const actionButtons = prepayBtn + (nonReceipt
       ? `<button class="btn gold viewer-safe" onclick="revertNonReceipt('${inv.id}')">↩ عودة إلى قيد التسليم</button><button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost" onclick="cancelOrder('${inv.id}')" style="color:var(--danger);border-color:var(--danger);">❌ إلغاء الطلبية</button>`
       : (inv.courierType==="rep"
         ? `<button class="btn gold viewer-safe" onclick="startCourierManualSettle('${inv.id}')">📝 تسجيل التسليم يدوياً</button><button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost" onclick="undoAssignCourier('${inv.id}')">↩ إلغاء التحويل</button><button class="btn ghost" onclick="cancelOrder('${inv.id}')" style="color:var(--danger);border-color:var(--danger);">❌ إلغاء الطلبية</button>`
-        : `<button class="btn gold viewer-safe" onclick="startResolvePending('${inv.id}')">✅ تسوية</button><button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost" onclick="undoAssignCourier('${inv.id}')">↩ إلغاء التحويل</button><button class="btn ghost" onclick="cancelOrder('${inv.id}')" style="color:var(--danger);border-color:var(--danger);">❌ إلغاء الطلبية</button>`);
+        : `<button class="btn gold viewer-safe" onclick="startResolvePending('${inv.id}')">✅ تسوية</button><button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost" onclick="undoAssignCourier('${inv.id}')">↩ إلغاء التحويل</button><button class="btn ghost" onclick="cancelOrder('${inv.id}')" style="color:var(--danger);border-color:var(--danger);">❌ إلغاء الطلبية</button>`));
     return `
     <tr style="${nonReceipt?statusColorStyle('red'):''}"><td><span class="invoice-badge">${cityGroupLabel(inv.cityGroup)} #${inv.number}</span></td><td>${fmtDate(inv.date)}</td><td>${esc(inv.phone1||"-")}${inv.phone2?" / "+esc(inv.phone2):""}</td>
       ${nameCell}<td>${esc(loc.city)}</td><td>${esc(loc.zone)}</td><td>${esc(loc.address)}</td>
-      <td>${fmtNum(qty)}</td><td>${fmt(inv.totalAmount)}</td>
+      <td>${fmtNum(qty)}</td><td>${fmt(inv.totalAmount)}${prepaidCellHtml(inv)}</td>
       <td style="display:flex;flex-direction:column;align-items:flex-start;gap:6px;">${returnBadge}<div style="display:flex;gap:6px;flex-wrap:wrap;">${actionButtons}</div></td></tr>`;
   }).join("") || `<tr><td colspan="10" class="empty-row">لا توجد طلبيات في هذا التصنيف</td></tr>`;
 
@@ -4928,6 +5095,7 @@ function buildCourierInvoicesData(){
     courierResolution: inv.courierResolution,
     nonReceiptReason: inv.nonReceiptReason,
     totalAmount: inv.totalAmount,
+    prepaidAmount: Math.max(0, invoicePrepaidTotal(inv)),
     items: inv.items.map(it=>({catId:it.catId, catName:it.catName, catLabel:itemFullLabel(it), color:it.color, price:it.price, qty:it.qty}))
   }));
   return {

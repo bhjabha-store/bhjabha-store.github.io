@@ -276,6 +276,10 @@ function render(){
         </div>
         <table><thead><tr><th>الصنف</th><th>اللون</th><th>السعر</th><th>العدد</th></tr></thead><tbody>${itemsRows}</tbody></table>
         <div class="total-line"><span>إجمالي عدد القطع: ${fmt(totalQty)}</span><span>${fmt(inv.totalAmount)}</span></div>
+        ${prepaidOf(inv)>0 ? `<div style="background:var(--green-soft);border:1px solid var(--green);border-radius:8px;padding:8px;font-size:12.5px;margin-top:6px;line-height:1.8;">
+          💳 الزبون دفع مقدماً للمتجر: <b>${fmt(prepaidOf(inv))}</b><br>
+          💰 المطلوب تحصيله من الزبون: <b>${fmt(dueToCollect(inv, inv.totalAmount))}</b> + التوصيل <b>${fmt(inv.deliveryPrice||0)}</b>
+        </div>` : ""}
         <div class="actions-row">
           ${activeTab==="in_delivery" && !nonReceipt ? `<button class="btn gold" onclick="openSettle('${inv.id}')">${settlingId===inv.id?'✖ إغلاق':'✅ تسوية'}</button>` : ""}
           ${activeTab==="delivered" ? `<button class="btn gold" onclick="openSettle('${inv.id}')">${settlingId===inv.id?'✖ إغلاق':'✏️ تعديل التسوية'}</button>` : ""}
@@ -299,7 +303,7 @@ function renderDeliveredTotals(deliveredList){
   deliveredList.forEach(inv=>{
     const cr = inv.courierResolution;
     if(!cr) return;
-    (cr.payments||[]).forEach(p=>{ if(totals[p.account]!==undefined) totals[p.account] += Number(p.amount)||0; });
+    (cr.payments||[]).forEach(p=>{ const k = normalizePayAccount(p.account)==="transfers" ? "transfer" : normalizePayAccount(p.account); totals[k] += Number(p.amount)||0; });
     inv.items.forEach(orig=>{
       const claimed = cr.items.find(x=>x.catId===orig.catId && x.color===orig.color);
       const soldQty = claimed ? claimed.soldQty : orig.qty;
@@ -429,6 +433,9 @@ async function copyPhone(phone){
 }
 
 // أسماء الحسابات كما في المنظومة: cash / card / transfers
+function prepaidOf(inv){ return Math.max(0, Number(inv && inv.prepaidAmount)||0); }
+// المطلوب من المندوب تحصيله لقاء الأصناف المباعة = المبيعات − ما دفعه الزبون مقدماً للمتجر
+function dueToCollect(inv, soldTotal){ return Math.max(0, Math.round((soldTotal - prepaidOf(inv))*100)/100); }
 function normalizePayAccount(a){ return (a==="transfer" || a==="transfers") ? "transfers" : (a==="card" ? "card" : "cash"); }
 function openSettle(invId){
   if(settlingId===invId){ settlingId = null; render(); return; }
@@ -449,7 +456,7 @@ function setSettleQty(idx, val){
   let v = parseInt(val)||0;
   if(v<0) v=0; if(v>it.qty) v=it.qty;
   it.soldQty = v;
-  const soldTotal = settleItems.reduce((s,x)=>s+x.price*x.soldQty,0);
+  const soldTotal = dueToCollect(courierData.invoices.find(i=>i.id===settlingId), settleItems.reduce((s,x)=>s+x.price*x.soldQty,0));
   if(soldTotal===0 && settlePayments.length){
     settlePayments = []; // full return: no payment should remain from before the quantities were changed
   }
@@ -459,11 +466,12 @@ function addSettlePayment(){
   const account = document.getElementById("st_pay_account").value;
   const amount = parseFloat(document.getElementById("st_pay_amount").value);
   if(!amount || amount<=0){ alert("أدخل مبلغاً صحيحاً"); return; }
-  const soldTotal = settleItems.reduce((s,it)=>s+it.price*it.soldQty,0);
+  const settlingInv = courierData.invoices.find(i=>i.id===settlingId);
+  const soldTotal = dueToCollect(settlingInv, settleItems.reduce((s,it)=>s+it.price*it.soldQty,0));
   const alreadyPaid = settlePayments.reduce((s,p)=>s+(Number(p.amount)||0),0);
   if(alreadyPaid+amount > soldTotal + 0.01){
     const remaining = Math.max(0, soldTotal-alreadyPaid);
-    alert(`هذا المبلغ يتجاوز إجمالي المبيعات (${fmt(soldTotal)}). المتبقي المسموح به: ${fmt(remaining)}`);
+    alert(`هذا المبلغ يتجاوز المطلوب تحصيله${prepaidOf(settlingInv)>0?" بعد خصم ما دفعه الزبون مقدماً":""} (${fmt(soldTotal)}). المتبقي المسموح به: ${fmt(remaining)}`);
     return;
   }
   settlePayments.push({account: normalizePayAccount(account), amount});
@@ -472,7 +480,8 @@ function addSettlePayment(){
 function removeSettlePayment(idx){ settlePayments.splice(idx,1); render(); }
 
 function renderSettleBox(inv){
-  const soldTotal = settleItems.reduce((s,it)=>s+it.price*it.soldQty,0);
+  const salesTotal = settleItems.reduce((s,it)=>s+it.price*it.soldQty,0);
+  const soldTotal = dueToCollect(inv, salesTotal);
   const paid = settlePayments.reduce((s,p)=>s+(Number(p.amount)||0),0);
   const qtyRows = settleItems.map((it,i)=>`
     <div class="qty-row">
@@ -486,7 +495,9 @@ function renderSettleBox(inv){
     <div class="settle-box">
       <div class="section-title" style="font-size:13px;">الكمية المُباعة فعلياً من كل صنف</div>
       ${qtyRows}
-      <div class="total-line" style="margin-top:8px;"><span>إجمالي المبيعات</span><span>${fmt(soldTotal)}</span></div>
+      <div class="total-line" style="margin-top:8px;"><span>إجمالي المبيعات</span><span>${fmt(salesTotal)}</span></div>
+      ${prepaidOf(inv)>0 ? `<div class="total-line"><span>مدفوع مقدماً للمتجر</span><span>− ${fmt(Math.min(prepaidOf(inv), salesTotal))}</span></div>
+      <div class="total-line" style="font-weight:800;"><span>المطلوب تحصيله</span><span>${fmt(soldTotal)}</span></div>` : ""}
 
       ${soldTotal>0 ? `
       <div class="section-title" style="font-size:13px;margin-top:12px;">طريقة استلام المبلغ</div>
@@ -501,7 +512,7 @@ function renderSettleBox(inv){
       <button class="btn secondary" style="width:100%;margin-bottom:8px;" onclick="addSettlePayment()">➕ أضف طريقة دفع</button>
       ${payLines}
       <div class="total-line"><span>إجمالي المستلم</span><span>${fmt(paid)}</span></div>` : `
-      <div style="background:#FCEBD9;color:#B8600F;font-weight:700;font-size:12px;padding:8px;border-radius:8px;margin-top:10px;">🟠 هذه الطلبية مرتجعة بالكامل — لا حاجة لإدخال طريقة الدفع</div>`}
+      <div style="background:#FCEBD9;color:#B8600F;font-weight:700;font-size:12px;padding:8px;border-radius:8px;margin-top:10px;">${salesTotal>0 ? "✅ الزبون دفع قيمة الأصناف مقدماً — لا تحصّل منه إلا قيمة التوصيل" : "🟠 هذه الطلبية مرتجعة بالكامل — لا حاجة لإدخال طريقة الدفع"}</div>`}
 
       <div class="field" style="margin-top:10px;">
         <div style="font-size:12.5px;color:var(--muted);">قيمة التوصيل (ثابتة): <b style="color:var(--text);">${fmt(inv.deliveryPrice||0)}</b></div>
@@ -530,11 +541,11 @@ async function cancelSettlementCourier(invId){
 async function submitSettlement(invId){
   const inv = courierData.invoices.find(i=>i.id===invId);
   const deliveryPriceFinal = inv ? (inv.deliveryPrice||0) : 0;
-  const soldTotal = settleItems.reduce((s,it)=>s+it.price*it.soldQty,0);
+  const soldTotal = dueToCollect(inv, settleItems.reduce((s,it)=>s+it.price*it.soldQty,0)); // بعد خصم ما دفعه الزبون مقدماً
   const paidTotal = soldTotal>0 ? settlePayments.reduce((s,p)=>s+(Number(p.amount)||0),0) : 0;
   const shortfall = soldTotal>0 ? Math.max(0, Math.round((soldTotal-paidTotal)*100)/100) : 0;
   if(shortfall>0.01){
-    const ok = confirm(`⚠ المبلغ المستلم (${fmt(paidTotal)}) أقل من إجمالي المبيعات (${fmt(soldTotal)}) بفارق ${fmt(shortfall)}.\n\nهل تريد إرسال التسوية رغم ذلك؟`);
+    const ok = confirm(`⚠ المبلغ المستلم (${fmt(paidTotal)}) أقل من المطلوب تحصيله (${fmt(soldTotal)}) بفارق ${fmt(shortfall)}.\n\nهل تريد إرسال التسوية رغم ذلك؟`);
     if(!ok) return;
   }
   const settlementData = {
@@ -564,7 +575,7 @@ async function submitSettlement(invId){
     sendAdminTelegramNotification(
       `${emoji} <b>الفاتورة #${inv?inv.number:"-"} — ${statusLabel}</b>\n` +
       `👤 المندوب: ${loggedInName}\n` +
-      `💰 المبلغ: ${fmt(soldTotal)}` +
+      `💰 المبلغ المحصّل: ${fmt(soldTotal)}` +
       (shortfall>0.01 ? `\n⚠ المستلم أقل من المبيعات بـ ${fmt(shortfall)}` : "")
     );
     alert("تم إرسال التسوية بنجاح ✅ سيراجعها صاحب المتجر قريباً");
