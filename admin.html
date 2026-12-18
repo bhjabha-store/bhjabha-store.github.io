@@ -5037,7 +5037,20 @@ function renderInventory(){
 }
 
 /* ==================== ONLINE STORE (customer-facing storefront) ==================== */
+/* شارات المتجر: «الأكثر طلباً» = أكثر 6 أصناف مبيعاً في آخر 30 يوماً (3 قطع على الأقل)،
+   «جديد» = نُشر في المتجر خلال آخر 14 يوماً */
+function daysAgoStr(days){ const d = new Date(); d.setDate(d.getDate()-days); return d.toISOString().slice(0,10); }
+function bestSellerCatIds(){
+  const since = daysAgoStr(30);
+  const sold = {};
+  const add = (catId, q)=>{ if(catId) sold[catId] = (sold[catId]||0) + (Number(q)||0); };
+  (state.salesInvoices||[]).forEach(inv=>{ if((inv.date||"")>=since) (inv.items||[]).forEach(it=>add(it.catId, it.qty)); });
+  (state.pendingInvoices||[]).forEach(inv=>{ if(inv.status==="resolved" && (inv.resolvedDate||inv.date||"")>=since) (inv.items||[]).forEach(it=>add(it.catId, it.soldQty)); });
+  return new Set(Object.keys(sold).filter(id=>sold[id]>=3).sort((a,b)=>sold[b]-sold[a]).slice(0,6));
+}
 function buildPublicCatalogData(){
+  const best = bestSellerCatIds();
+  const newSince = daysAgoStr(14);
   return state.categories.filter(c=>c.onlineEnabled).map(c=>{
     const price = c.onlinePrice!==null && c.onlinePrice!==undefined && c.onlinePrice!=="" ? Number(c.onlinePrice) : Math.round((catTotals(c).avgS||0)*100)/100;
     let colors = null;
@@ -5059,7 +5072,8 @@ function buildPublicCatalogData(){
     }
     return {
       id: c.id, name: c.name, family: catFamilyName(c), sub: catSubName(c),
-      price, colors, colorOrder: colors ? sortColorsCanonical(Object.keys(colors)) : null, stock: colors ? null : stock, barcode: c.barcode||"", image: c.onlineImageUrl||"", colorImages
+      price, colors, colorOrder: colors ? sortColorsCanonical(Object.keys(colors)) : null, stock: colors ? null : stock, barcode: c.barcode||"", image: c.onlineImageUrl||"", colorImages,
+      isNew: !!(c.onlineSince && c.onlineSince>=newSince), bestSeller: best.has(c.id)
     };
   });
 }
@@ -5163,6 +5177,7 @@ function toggleOnlineEnabled(catId, checked){
   const cat = state.categories.find(c=>c.id===catId);
   if(!cat) return;
   cat.onlineEnabled = checked;
+  if(checked) cat.onlineSince = todayStr(); // لشارة «جديد» في المتجر
   saveState(); render();
 }
 function setOnlinePrice(catId, val){
