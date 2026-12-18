@@ -4025,6 +4025,21 @@ function renderPendingPage(){
     <datalist id="globalColorList">${colorDatalistOptions()}</datalist>
   `;
 }
+/* يجمع الطلبيات حسب اسم المندوب/الشركة: كل اسم وتحته طلبياته */
+function groupInvoicesByCourier(list){
+  const groups = {};
+  list.forEach(inv=>{ const n = (inv.courierName||"").trim() || "بدون اسم"; (groups[n] = groups[n] || []).push(inv); });
+  return Object.keys(groups).sort((a,b)=>a.localeCompare(b,"ar")).map(name=>({name, list: groups[name]}));
+}
+function renderCourierGroups(list, icon, emptyLabel, tableHead, buildRows){
+  const groups = groupInvoicesByCourier(list);
+  if(!groups.length) return `<div class="section-hint" style="margin:6px 0;">${emptyLabel}</div>`;
+  return groups.map(g=>`
+    <details open style="margin-top:10px;border:1px solid var(--border, #e5ddd0);border-radius:10px;padding:8px 10px;">
+      <summary style="font-weight:800;cursor:pointer;">${icon} ${esc(g.name)} (${g.list.length})</summary>
+      <div class="table-wrap" style="max-height:420px;margin-top:8px;"><table><thead>${tableHead}</thead><tbody>${buildRows(g.list, false)}</tbody></table></div>
+    </details>`).join("");
+}
 function renderInDeliveryPage(){
   if(currentRole==="viewer" && manualSettleInvoiceId){ manualSettleInvoiceId = null; resolveDraftItems = []; resolveDraftPayments = []; }
   const ms = renderManualSettleScreen();
@@ -4053,7 +4068,6 @@ function renderInDeliveryPage(){
   }).join("") || `<tr><td colspan="10" class="empty-row">لا توجد طلبيات في هذا التصنيف</td></tr>`;
 
   const tableHead = `<tr><th>الفاتورة</th><th>التاريخ</th><th>الهاتف</th><th>المدينة</th><th>المنطقة</th><th>العنوان</th><th>عدد القطع</th><th>الإجمالي</th><th></th></tr>`;
-  const tableHeadWithName = `<tr><th>الفاتورة</th><th>التاريخ</th><th>الهاتف</th><th>اسم المندوب/الشركة</th><th>المدينة</th><th>المنطقة</th><th>العنوان</th><th>عدد القطع</th><th>الإجمالي</th><th></th></tr>`;
   const ownerList = inDeliveryList.filter(i=>i.courierType==="owner");
   const repList = inDeliveryList.filter(i=>i.courierType==="rep");
   const companyList = inDeliveryList.filter(i=>i.courierType==="company");
@@ -4074,12 +4088,12 @@ function renderInDeliveryPage(){
       <div class="table-wrap" style="max-height:420px;"><table><thead>${tableHead}</thead><tbody>${buildRows(ownerList, false)}</tbody></table></div>
     </div>
     <div class="section">
-      <div class="section-title">🚴 مندوبون (${repList.length})</div>
-      <div class="table-wrap" style="max-height:420px;"><table><thead>${tableHeadWithName}</thead><tbody>${buildRows(repList, true)}</tbody></table></div>
+      <div class="section-title">🚛 شركات التوصيل (${companyList.length})</div>
+      ${renderCourierGroups(companyList, "🚛", "لا توجد طلبيات قيد التوصيل لدى شركات التوصيل", tableHead, buildRows)}
     </div>
     <div class="section">
-      <div class="section-title">🚛 شركات توصيل (${companyList.length})</div>
-      <div class="table-wrap" style="max-height:420px;"><table><thead>${tableHeadWithName}</thead><tbody>${buildRows(companyList, true)}</tbody></table></div>
+      <div class="section-title">🚴 المندوبون (${repList.length})</div>
+      ${renderCourierGroups(repList, "🚴", "لا توجد طلبيات قيد التوصيل لدى المندوبين", tableHead, buildRows)}
     </div>
   `;
 }
@@ -4111,16 +4125,21 @@ function renderDeliveredPage(){
       <td style="display:flex;gap:6px;flex-wrap:wrap;align-items:flex-start;">${actionButtons}</td></tr>`;
   }).join("") || `<tr><td colspan="11" class="empty-row">لا توجد طلبيات في هذا التصنيف</td></tr>`;
 
-  const tableHeadWithName = `<tr><th>الفاتورة</th><th>التاريخ</th><th>اسم المندوب</th><th>المدينة</th><th>المنطقة</th><th>العنوان</th><th>عدد القطع المُباعة</th><th>المبلغ</th><th>طريقة الدفع</th><th>قيمة التوصيل</th><th></th></tr>`;
+  const tableHeadNoName = `<tr><th>الفاتورة</th><th>التاريخ</th><th>المدينة</th><th>المنطقة</th><th>العنوان</th><th>عدد القطع المُباعة</th><th>المبلغ</th><th>طريقة الدفع</th><th>قيمة التوصيل</th><th></th></tr>`;
   const repList = deliveredList.filter(i=>i.courierType==="rep");
+  const companyList = deliveredList.filter(i=>i.courierType==="company");
 
   return `
     <div class="section">
       <div class="section-hint">هذه المرحلة خاصة بالمندوبين فقط — تسجيل التسليم من صاحب المتجر أو شركات التوصيل يذهب مباشرة للتسوية النهائية من صفحة "قيد التوصيل". راجع البيانات واضغط "تسوية نهائية" لتحديث المخزون والحسابات فعلياً</div>
     </div>
+    ${companyList.length ? `<div class="section">
+      <div class="section-title">🚛 شركات التوصيل (${companyList.length})</div>
+      ${renderCourierGroups(companyList, "🚛", "", tableHeadNoName, buildRows)}
+    </div>` : ""}
     <div class="section">
-      <div class="section-title">🚴 مندوبون (${repList.length})</div>
-      <div class="table-wrap" style="max-height:420px;"><table><thead>${tableHeadWithName}</thead><tbody>${buildRows(repList, true)}</tbody></table></div>
+      <div class="section-title">🚴 المندوبون (${repList.length})</div>
+      ${renderCourierGroups(repList, "🚴", "لا توجد طلبيات مسلّمة لدى المندوبين", tableHeadNoName, buildRows)}
     </div>
   `;
 }
