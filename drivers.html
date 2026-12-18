@@ -428,6 +428,8 @@ async function copyPhone(phone){
   }
 }
 
+// أسماء الحسابات كما في المنظومة: cash / card / transfers
+function normalizePayAccount(a){ return (a==="transfer" || a==="transfers") ? "transfers" : (a==="card" ? "card" : "cash"); }
 function openSettle(invId){
   if(settlingId===invId){ settlingId = null; render(); return; }
   const inv = courierData.invoices.find(i=>i.id===invId);
@@ -439,7 +441,7 @@ function openSettle(invId){
     const claimed = cr ? cr.items.find(x=>x.catId===it.catId && x.color===it.color) : null;
     return {catId:it.catId, catName:it.catName, catLabel:it.catLabel, color:it.color, price:it.price, qty:it.qty, soldQty: claimed ? claimed.soldQty : it.qty};
   });
-  settlePayments = cr ? cr.payments.map(p=>Object.assign({}, p)) : [];
+  settlePayments = cr ? (cr.payments||[]).map(p=>Object.assign({}, p, {account: normalizePayAccount(p.account)})) : [];
   render();
 }
 function setSettleQty(idx, val){
@@ -464,7 +466,7 @@ function addSettlePayment(){
     alert(`هذا المبلغ يتجاوز إجمالي المبيعات (${fmt(soldTotal)}). المتبقي المسموح به: ${fmt(remaining)}`);
     return;
   }
-  settlePayments.push({account, amount});
+  settlePayments.push({account: normalizePayAccount(account), amount});
   render();
 }
 function removeSettlePayment(idx){ settlePayments.splice(idx,1); render(); }
@@ -492,7 +494,7 @@ function renderSettleBox(inv){
         <select id="st_pay_account" style="flex:1;">
           <option value="cash">كاش</option>
           <option value="card">بطاقة مصرفية</option>
-          <option value="transfer">حوالة</option>
+          <option value="transfers">حوالة</option>
         </select>
         <input type="number" id="st_pay_amount" placeholder="المبلغ" style="flex:1;">
       </div>

@@ -306,6 +306,9 @@ const CATS_RAW = [
 ];
 
 const ACCOUNT_LABELS = { cash:"كاش", card:"بطاقة مصرفية", transfers:"حوالات" };
+// يوحّد أسماء الحسابات في الدفعات (بوابة المندوبين كانت ترسل "transfer" بدل "transfers")
+function normalizeAccountKey(a){ return a==="transfer" ? "transfers" : (ACCOUNT_LABELS[a] ? a : "cash"); }
+function normalizePayments(payments){ return (payments||[]).map(p=>Object.assign({}, p, {account: normalizeAccountKey(p.account)})); }
 
 const COLOR_ORDER = ["أسود", "أبيض ثلجي", "أبيض", "اوف وايت", "سكري", "سكري داكن", "أزرق كحلي داكن", "أزرق كحلي 1", "أزرق كحلي 2", "ازرق حبري", "أزرق سحابي داكن", "أزرق سحابي", "أزرق ملكي", "أزرق نيلي", "سماوي", "سماوي هافت", "أخضر بترولي", "أخضر بترولي ناصع", "زيتوني داكن", "زيتوني جيشي", "زيتي", "تركوازي داكن", "تركوازي", "تيفاني", "فستقي", "فسفوري", "زرعي", "أحمر دم غزال داكن", "أحمر دم غزال", "عنابي داكن", "عنابي", "حني داكن", "وقيدي", "وردي داكن", "وردي درجة متوسطة", "وردي هافت", "وردي هافت1", "موف داكن", "موف", "موف حلو", "موف هادي", "موف غريب", "بنفسجي", "قهوي داكن  كحلي", "قهوي داكن 1", "قهوي داكن 2", "قهوي", "قهوي حلو1", "قهوي حلو2", "كاكاوي", "كابتشينو", "قرفي", "قرفي هافت", "بيج داكن بزاري", "بيج غامق", "بيج هافت", "بيج رملي", "بيج رملي1", "رصاصي داكن  كحلي", "رصاصي داكن", "رصاصي داكن غونتشي", "رصاصي درجة متوسط1", "رصاصي درجة متوسط2", "رصاصي درجة متوسط3", "رصاصي درجة متوسط4", "رصاصي هافت", "درجات محيرة", "أزرق كحلي", "وردي هافت2", "أزرق حبري", "أزرق سحابي2", "أخضر زيتوني داكن", "أخضر زيتوني", "موف داكن جدا", "رصاصي داكن كحلي"];
 function colorCatalog(){
@@ -752,6 +755,12 @@ async function finishLoadState(){
   if(!state.pendingInvoices) state.pendingInvoices = [];
   if(!state.internalTransfers) state.internalTransfers = [];
   if(!state.deliveryZones) state.deliveryZones = [];
+  // إصلاح دفعات "حوالة" القادمة من بوابة المندوبين باسم خاطئ (transfer بدل transfers)
+  state.pendingInvoices.forEach(inv=>{
+    if(inv.payments) inv.payments = normalizePayments(inv.payments);
+    if(inv.courierResolution && inv.courierResolution.payments) inv.courierResolution.payments = normalizePayments(inv.courierResolution.payments);
+  });
+  state.salesInvoices.forEach(inv=>{ if(inv.payments) inv.payments = normalizePayments(inv.payments); });
   if(!state._v3Migrated){
     state.categories.forEach(c=>{
       if(c.colors===undefined || c.colors===null){
@@ -4944,7 +4953,7 @@ async function syncCourierSettlements(silent){
         if(inv){
           inv.courierResolution = {
             items: (sd.items||[]).map(it=>({catId:it.catId, color:it.color, soldQty:Number(it.soldQty)||0, price:it.price})),
-            payments: sd.payments||[],
+            payments: normalizePayments(sd.payments),
             deliveryPriceFinal: Number(sd.deliveryPriceFinal)||0,
             settledDate: todayStr()
           };
