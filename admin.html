@@ -382,6 +382,8 @@ function ensureColorInCatalog(name){
   if(!Array.isArray(state.colorCatalog)) state.colorCatalog = COLOR_ORDER.slice();
   if(!state.colorCatalog.includes(name)) state.colorCatalog.push(name);
 }
+/* صنف يتتبع المخزون حسب الألوان: أي بيع/شراء له يجب أن يحدد اللون حتى يبقى مجموع الألوان = المخزون الكلي */
+function catTracksColors(cat){ return !!(cat && cat.colors && Object.keys(cat.colors).length); }
 function saleColorSelectOptions(catId){
   const cat = state.categories.find(c=>c.id===catId);
   let opts = `<option value="">بدون لون</option>`;
@@ -1220,6 +1222,22 @@ async function flushSaveState(){
   const ok = await storageSet(STORAGE_KEY, JSON.stringify(state));
   lastSaveOk = ok;
   updateSaveIndicator();
+  scheduleCatalogSync();
+}
+/* تحديث المتجر تلقائياً بعد أي حفظ (بيع، فاتورة، تسوية، شراء...) إذا تغيّرت كميات أو بيانات الأصناف المعروضة */
+let _lastPublishedCatalogJson = null;
+let _catalogSyncTimer = null;
+function scheduleCatalogSync(){
+  if(!supabaseClient || currentRole==="viewer") return;
+  clearTimeout(_catalogSyncTimer);
+  _catalogSyncTimer = setTimeout(async ()=>{
+    try{
+      _catTotalsCache = {};
+      const json = JSON.stringify(buildPublicCatalogData());
+      if(json===_lastPublishedCatalogJson || json==="[]") return;
+      await publishOnlineCatalog(true);
+    }catch(e){ console.error("Catalog auto-sync failed", e); }
+  }, 2500);
 }
 async function saveState(){
   _savePending = true;
@@ -2981,6 +2999,7 @@ function addDraftPurchaseItem(){
   const price = parseFloat(document.getElementById("pu_item_price").value);
   const qty = parseFloat(document.getElementById("pu_item_qty").value);
   if(!price || price<=0 || !qty || qty<=0){ alert("يرجى إدخال سعر القطعة والعدد للبند (قيمة موجبة أكبر من صفر)"); return; }
+  if(catTracksColors(cat) && !color){ alert(`الصنف "${cat.name}" يتتبع المخزون حسب الألوان — يجب اختيار اللون.\n\nإذا حُفظ بدون لون ينقص المخزون الكلي ولا ينقص مخزون الألوان، فيظهر الصنف متوفراً في المتجر وهو غير موجود.`); return; }
   if(color) ensureBarcodeForItem(catId, color);
   puDraftItems.push({catId, catName:cat.name, color, price, qty, total: Math.round(price*qty*100)/100});
   render();
@@ -3035,6 +3054,7 @@ function saveDraftRowEdit(kind){
   const qty = parseFloat(document.getElementById("de_qty").value);
   if(!cat){ alert("اختر الصنف"); return; }
   if(!price || price<=0 || !qty || qty<=0){ alert("يرجى إدخال سعر القطعة والعدد (قيمة موجبة أكبر من صفر)"); return; }
+  if(catTracksColors(cat) && !color){ alert(`الصنف "${cat.name}" يتتبع المخزون حسب الألوان — يجب اختيار اللون.\n\nإذا حُفظ بدون لون ينقص المخزون الكلي ولا ينقص مخزون الألوان، فيظهر الصنف متوفراً في المتجر وهو غير موجود.`); return; }
   it.catId = catId; it.catName = cat.name; it.color = color; it.price = price; it.qty = qty;
   it.total = Math.round(price*qty*100)/100;
   if(kind==='pu' && color) ensureBarcodeForItem(catId, color);
@@ -3173,7 +3193,7 @@ function renderPurchasesPage(){
           ${cascadingItemPickerHtml('pu', resolveCatHierarchy(defaultCat))}
         </div>
         <div class="form-row">
-          <div class="field"><label>اللون (اختياري)</label><select id="pu_item_color">${colorCatalogSelectOptions("", null, "بدون لون")}</select></div>
+          <div class="field"><label>اللون</label><select id="pu_item_color">${colorCatalogSelectOptions("", null, "بدون لون")}</select></div>
           <div class="field"><label>سعر القطعة</label><input type="number" step="0.01" id="pu_item_price"></div>
           <div class="field"><label>العدد</label><input type="number" step="1" id="pu_item_qty"></div>
         </div>
@@ -3334,6 +3354,7 @@ function addDraftPendingItem(){
   const price = parseFloat(document.getElementById("pd_item_price").value);
   const qty = parseFloat(document.getElementById("pd_item_qty").value);
   if(!price || price<=0 || !qty || qty<=0){ alert("يرجى إدخال سعر القطعة والعدد للبند (قيمة موجبة أكبر من صفر)"); return; }
+  if(catTracksColors(cat) && !color){ alert(`الصنف "${cat.name}" يتتبع المخزون حسب الألوان — يجب اختيار اللون.\n\nإذا حُفظ بدون لون ينقص المخزون الكلي ولا ينقص مخزون الألوان، فيظهر الصنف متوفراً في المتجر وهو غير موجود.`); return; }
   pdDraftItems.push({catId, catName:cat.name, color, price, qty, total: Math.round(price*qty*100)/100});
   render();
 }
@@ -4156,7 +4177,7 @@ function renderPendingPage(){
         </div>
         <div class="section-hint">تظهر كل الألوان مع حالتها — يمكنك اختيار لون "نواقص" أو "قطعة واحدة" أيضاً، وستُصنَّف الفاتورة تلقائياً "بها نواقص" حتى يتوفر</div>
         <div class="form-row">
-          <div class="field"><label>اللون (اختياري)</label><select id="pd_item_color">${saleColorSelectOptions(defaultCat)}</select></div>
+          <div class="field"><label>اللون</label><select id="pd_item_color">${saleColorSelectOptions(defaultCat)}</select></div>
           <div class="field"><label>سعر القطعة</label><input type="number" step="0.01" id="pd_item_price"></div>
           <div class="field"><label>العدد</label><input type="number" step="1" id="pd_item_qty"></div>
         </div>
@@ -5062,6 +5083,14 @@ function buildPublicCatalogData(){
       });
     }
     const stock = catTotals(c).stock;
+    // الحماية من عدم التطابق: المخزون الكلي هو المرجع. إن كان صفراً يظهر الصنف «نفدت الكمية» حتى لو بقيت كميات في الألوان،
+    // وإن كان مجموع الألوان أكبر منه يُرسل الحد الأقصى (maxQty) فلا يُطلب أكثر من الموجود فعلاً.
+    let maxQty = null;
+    if(colors){
+      const colorSum = Object.values(colors).reduce((a,b)=>a+b,0);
+      if(stock<=0) colors = {};
+      else if(colorSum>stock) maxQty = stock;
+    }
     let colorImages = null;
     if(colors && c.onlineColorImages){
       colorImages = {};
@@ -5073,7 +5102,7 @@ function buildPublicCatalogData(){
     return {
       id: c.id, name: c.name, family: catFamilyName(c), sub: catSubName(c),
       price, colors, colorOrder: colors ? sortColorsCanonical(Object.keys(colors)) : null, stock: colors ? null : stock, barcode: c.barcode||"", image: c.onlineImageUrl||"", colorImages,
-      isNew: !!(c.onlineSince && c.onlineSince>=newSince), bestSeller: best.has(c.id)
+      isNew: !!(c.onlineSince && c.onlineSince>=newSince), bestSeller: best.has(c.id), maxQty
     };
   });
 }
@@ -5086,6 +5115,7 @@ async function publishOnlineCatalog(silent){
     const { error } = await supabaseClient.from("public_catalog").upsert({ id:"main", data, updated_at: nowIso });
     if(error) throw error;
     onlineStoreLastPublished = nowIso;
+    _lastPublishedCatalogJson = JSON.stringify(data);
     if(!silent){ alert(`تم نشر ${data.length} صنف في المتجر الإلكتروني بنجاح ✅`); render(); }
   }catch(e){
     if(!silent) alert("تعذّر النشر: " + (e && e.message ? e.message : e) + "\n\nتأكد من إنشاء جدول public_catalog كما في التعليمات.");
@@ -5371,6 +5401,46 @@ async function dismissCustomerOrder(orderId){
   customerOrdersCache = customerOrdersCache.filter(o=>o.id!==orderId);
   render();
 }
+/* تقرير الأصناف التي لا يساوي فيها مجموع كميات الألوان المخزونَ الكلي، مع الفواتير التي سُجّلت بدون لون */
+function stockMismatchReport(){
+  _catTotalsCache = {};
+  const rows = [];
+  state.categories.forEach(cat=>{
+    if(!catTracksColors(cat)) return;
+    const stock = Math.round(catTotals(cat).stock*100)/100;
+    const perColor = Object.keys(cat.colors).map(c=>({c, q: effectiveColorQty(cat,c)})).filter(x=>x.q!==0);
+    const colorSum = Math.round(perColor.reduce((a,x)=>a+x.q,0)*100)/100;
+    if(Math.abs(colorSum-stock) < 0.01) return;
+    const noColor = [];
+    state.pendingInvoices.forEach(inv=>{
+      if(inv.status==="cancelled") return;
+      inv.items.forEach(it=>{
+        if(it.catId!==cat.id || it.color) return;
+        const q = inv.status==="pending"||inv.status==="shortage" ? (Number(it.qty)||0) : (Number(it.soldQty)||0);
+        if(q>0) noColor.push(`بيع #${inv.number} (${q})`);
+      });
+    });
+    state.purchaseInvoices.forEach(inv=> inv.items.forEach(it=>{ if(it.catId===cat.id && !it.color) noColor.push(`شراء #${inv.number} (${it.qty})`); }));
+    rows.push({cat, stock, colorSum, perColor, noColor});
+  });
+  return rows;
+}
+function renderStockMismatchSection(){
+  const rows = stockMismatchReport();
+  if(!rows.length) return `<div class="section"><div class="section-title">✅ فحص تطابق المخزون</div><div class="section-hint" style="margin:0;">كل الأصناف التي تتتبع الألوان: مجموع كميات الألوان يساوي المخزون الكلي.</div></div>`;
+  const body = rows.map(r=>`<tr>
+      <td>${esc(catFullLabel(r.cat))}${r.cat.onlineEnabled?' <span class="tag">في المتجر</span>':''}</td>
+      <td style="font-weight:800;">${fmtNum(r.stock)}</td>
+      <td style="font-weight:800;color:var(--danger);">${fmtNum(r.colorSum)}</td>
+      <td style="font-size:12px;">${r.perColor.map(x=>`${esc(x.c)}: ${fmtNum(x.q)}`).join("، ")||"-"}</td>
+      <td style="font-size:12px;">${r.noColor.length ? esc(r.noColor.slice(0,8).join("، "))+(r.noColor.length>8?" …":"") : "بيانات قديمة / تعديل يدوي"}</td></tr>`).join("");
+  return `<div class="section">
+      <div class="section-title">⚠ فحص تطابق المخزون — ${rows.length} صنف غير متطابق</div>
+      <div class="section-hint">في هذه الأصناف مجموع كميات الألوان لا يساوي المخزون الكلي. السبب غالباً فواتير بيع أو شراء سُجّلت <b>بدون لون</b> (العمود الأخير)، فنقص أو زاد المخزون الكلي دون الألوان.
+      المتجر يعتمد الآن على الأقل منهما: إن كان المخزون الكلي صفراً يظهر الصنف «نفدت الكمية». للإصلاح: عدّل الفاتورة واختر اللون الصحيح، أو صحّح الكميات بالجرد.</div>
+      <div class="table-wrap" style="max-height:360px;"><table><thead><tr><th>الصنف</th><th>المخزون الكلي</th><th>مجموع الألوان</th><th>كميات الألوان</th><th>فواتير بدون لون</th></tr></thead><tbody>${body}</tbody></table></div>
+    </div>`;
+}
 function renderOnlineStoreAdmin(){
   const publishRows = state.categories.map(c=>{
     const t = catTotals(c);
@@ -5443,6 +5513,7 @@ function renderOnlineStoreAdmin(){
         </div>
       </details>
     </div>
+    ${renderStockMismatchSection()}
 
     ${currentRole!=="viewer" ? `
     <div class="section">

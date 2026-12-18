@@ -281,8 +281,9 @@ function setupWhatsApp(){
   if(headerWa){ headerWa.href = link; document.getElementById("headerWaNum").textContent = STORE_PHONE_DISPLAY; headerWa.style.display = "inline-flex"; }
 }
 function itemTotalStock(item){
-  if(item.colors && typeof item.colors==="object") return Object.values(item.colors).reduce((s,q)=>s+(Number(q)||0),0);
-  return Number(item.stock)||0;
+  let total = (item.colors && typeof item.colors==="object") ? Object.values(item.colors).reduce((s,q)=>s+(Number(q)||0),0) : (Number(item.stock)||0);
+  if(item.maxQty!==null && item.maxQty!==undefined) total = Math.min(total, Number(item.maxQty)||0); // المخزون الكلي في المنظومة هو الحد الأعلى
+  return total;
 }
 function isItemSoldOut(item){ return itemTotalStock(item)<=0; }
 function normalizeAr(t){
@@ -419,6 +420,9 @@ function addToCart(catId){
   if(qty<1){ alert("أدخل كمية صحيحة"); return; }
   if(qty>maxQty){ alert("الكمية المطلوبة غير متوفرة"); return; }
 
+  // لا يتجاوز مجموع ما في السلة من هذا الصنف (كل الألوان) المخزونَ الكلي
+  const inCartAll = cart.filter(c=>c.catId===catId).reduce((s,c)=>s+c.qty,0);
+  if(inCartAll+qty > itemTotalStock(item)){ alert(`المتوفر من هذا الصنف ${itemTotalStock(item)} قطعة فقط`); return; }
   const existing = cart.find(c=>c.catId===catId && c.color===color);
   if(existing){
     if(existing.qty+qty>maxQty){ alert("الكمية المطلوبة غير متوفرة"); return; }
