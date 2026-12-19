@@ -46,6 +46,11 @@ button, input, select, .nav-item, .cat-item, .tab{transition:background .15s eas
 .nav-item{display:flex;align-items:center;gap:9px;padding:9px 10px;border-radius:8px;cursor:pointer;font-size:13.5px;color:#E7E1D5;margin:2px 0;transition:background .15s;}
 .nav-item:hover{background:rgba(255,255,255,.07);}
 .nav-item.active{background:var(--wine);color:#fff;font-weight:600;}
+.nav-badge{margin-right:auto;background:#D93636;color:#fff;border-radius:999px;min-width:20px;height:20px;padding:0 6px;font-size:11.5px;font-weight:800;display:inline-flex;align-items:center;justify-content:center;}
+.store-order-card{border:1px solid #E6DCCB;border-radius:12px;padding:12px 14px;margin-bottom:10px;background:#fff;}
+.store-order-card.unseen{border-color:#D93636;box-shadow:0 0 0 2px rgba(217,54,54,.15);}
+.store-order-card.expired{opacity:.8;background:#FAF6EF;}
+.store-order-toast{position:fixed;bottom:20px;left:20px;z-index:9999;background:#7C2D42;color:#fff;padding:14px 18px;border-radius:12px;font-weight:700;box-shadow:0 6px 24px rgba(0,0,0,.25);cursor:pointer;max-width:320px;}
 .nav-icon{width:18px;text-align:center;font-size:14px;}
 .nav-group{margin-top:2px;}
 .nav-group-head{display:flex;justify-content:space-between;align-items:center;padding:8px 10px;font-size:12.5px;color:#CFC6B6;cursor:pointer;border-radius:8px;}
@@ -602,17 +607,33 @@ function initSupabase(){
   try{ supabaseClient = supabase.createClient(cfg.url, cfg.key); currentSupabaseUrl = cfg.url; currentSupabaseKey = cfg.key; return true; }
   catch(e){ console.error("Supabase init failed", e); return false; }
 }
+function isMissingDbFunction(error){
+  return !!error && (error.code==="PGRST202" || error.code==="42883" || /could not find the function|does not exist/i.test(error.message||""));
+}
+/* الإرسال لتيليجرام يمر عبر قاعدة البيانات (admin_telegram) ولا يقبله إلا المدير المسجّل، ويصل لكل المحادثات المسجّلة.
+   الدالة القديمة telegram-notify تُستخدم فقط إذا لم يُشغَّل ملف store-orders.sql بعد. يرجع "ok" أو "not_configured" أو "failed". */
 async function sendAdminTelegramNotification(message){
+  if(!supabaseClient) return "failed";
   try{
-    if(!supabaseClient || !currentSupabaseUrl || !currentSupabaseKey) return;
+    const { data, error } = await supabaseClient.rpc("admin_telegram", { p_message: message });
+    if(!error) return data || "ok";
+    if(!isMissingDbFunction(error)){ console.error("Telegram notification failed", error); return "failed"; }
+  }catch(e){ console.error("Telegram notification failed", e); return "failed"; }
+  return await sendAdminTelegramLegacy(message);
+}
+async function sendAdminTelegramLegacy(message){
+  try{
+    if(!supabaseClient || !currentSupabaseUrl || !currentSupabaseKey) return "failed";
     const functionUrl = currentSupabaseUrl.replace(/\/$/, "") + "/functions/v1/telegram-notify";
     await fetch(functionUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json", "Authorization": "Bearer " + currentSupabaseKey, "apikey": currentSupabaseKey },
       body: JSON.stringify({ message })
     });
+    return "ok";
   }catch(e){
     console.error("Telegram notification failed", e);
+    return "failed";
   }
 }
 function setupRealtimeSync(){
@@ -680,6 +701,28 @@ function correctDeliveryFeeAmount(id){
 let customerOrdersCache = [];
 let onlineStoreLastPublished = null;
 let onlineStoreChannel = null;
+/* ==================== فواتير مبدئية من المتجر ====================
+   طلب الزبونة يُحجز في قاعدة البيانات لحظة إرساله (place_store_order) وينقص من المتجر فوراً.
+   داخل المنظومة يُحسب الطلب الجديد محجوزاً مثل الفاتورة المبدئية حتى يُؤكَّد أو يُرفض أو ينتهي وقت حجزه. */
+let storeSettings = { max_per_phone_hour: 2, max_per_ip_hour: 5 };
+let storeSettingsLoaded = false;
+let confirmingStoreOrderId = null;
+let _excludeStoreRes = false;
+let _markingSeen = false;
+let _storeOrdersLoaded = false;
+function openStoreOrders(){
+  // الطلب يبقى محجوزاً بلا مدة حتى يضغط بهاء «تأكيد» أو «رفض»
+  return customerOrdersCache.filter(o=>o.status==="new" && o.id!==confirmingStoreOrderId);
+}
+function storeResQty(catId, color){
+  if(_excludeStoreRes) return 0;
+  let sum = 0;
+  openStoreOrders().forEach(o=>((o.order_data && o.order_data.items)||[]).forEach(it=>{
+    if(it.catId===catId && (color===undefined || (it.color||"")===(color||""))) sum += Number(it.qty)||0;
+  }));
+  return sum;
+}
+function unseenStoreOrders(){ return customerOrdersCache.filter(o=>o.status==="new" && !o.seen_at); }
 
 async function storageGet(key){
   if(supabaseClient){
@@ -1105,7 +1148,7 @@ async function finishLoadState(){
   if(!state.settings.viewerPassword){ state.settings.viewerPassword = ""; }
   if(state.settings.lastBackupDate===undefined){ state.settings.lastBackupDate = null; }
   saveState();
-  if(supabaseClient) { scheduleCatalogSync(1500); /* تعويض أي تحديث فات المتجر وقت ما كانت المنظومة مقفولة */ setupRealtimeSync(); setupOnlineOrdersRealtime(); setupCourierReturnsRealtime(); setupCourierSettlementsRealtime(); syncCourierSettlements(true); catchUpCourierReturns(); autoBackupIfDue(); }
+  if(supabaseClient) { refreshCustomerOrders(true); loadStoreSettings(); setInterval(()=>refreshCustomerOrders(true), 60000); scheduleCatalogSync(1500); /* تعويض أي تحديث فات المتجر وقت ما كانت المنظومة مقفولة */ setupRealtimeSync(); setupOnlineOrdersRealtime(); setupCourierReturnsRealtime(); setupCourierSettlementsRealtime(); syncCourierSettlements(true); catchUpCourierReturns(); autoBackupIfDue(); }
   tryRestoreSession();
 }
 function tryRestoreSession(){
@@ -1637,16 +1680,16 @@ function catSaleItems(catId){
   return items;
 }
 function pendingQtyForCat(catId){
-  if(_ri) return _ri.pendTotal[catId]||0;
-  let sum = 0;
+  if(_ri) return (_ri.pendTotal[catId]||0) + storeResQty(catId);
+  let sum = storeResQty(catId);
   state.pendingInvoices.forEach(inv=>{
     if(inv.status==="pending") inv.items.forEach(it=>{ if(it.catId===catId) sum += Number(it.qty)||0; });
   });
   return sum;
 }
 function pendingQtyForCatColor(catId, color){
-  if(_ri){ const m = _ri.pendColor[catId]; return m ? (m[color]||0) : 0; }
-  let sum = 0;
+  if(_ri){ const m = _ri.pendColor[catId]; return (m ? (m[color]||0) : 0) + storeResQty(catId, color); }
+  let sum = storeResQty(catId, color);
   state.pendingInvoices.forEach(inv=>{
     if(inv.status==="pending") inv.items.forEach(it=>{ if(it.catId===catId && it.color===color) sum += Number(it.qty)||0; });
   });
@@ -1891,6 +1934,7 @@ const NAV = [
   {id:"purchases", label:"المشتريات", icon:"🛒"},
   {id:"sales", label:"المبيعات", icon:"💳"},
   {id:"pending", label:"فواتير مبدئية", icon:"🕓"},
+  {id:"storeOrders", label:"↳ فواتير مبدئية من المتجر", icon:"🛍"},
   {id:"inDelivery", label:"🚚 قيد التوصيل", icon:"🚚"},
   {id:"delivered", label:"📦 الطلبيات المسلَّمة", icon:"📦"},
   {id:"products", label:"الأصناف والمخزون", icon:"▤"},
@@ -1905,6 +1949,16 @@ const NAV = [
   {id:"backups", label:"🗄 النسخ الاحتياطي", icon:"🗄"},
   {id:"customers", label:"👥 الزبائن", icon:"👥"},
 ];
+function navBadge(id){
+  if(id!=="pending" && id!=="storeOrders") return "";
+  const n = unseenStoreOrders().length;
+  return n ? `<span class="nav-badge" title="طلبات من المتجر لم تُفتح بعد">${n}</span>` : "";
+}
+function updateTitleBadge(){
+  const n = unseenStoreOrders().length;
+  const base = document.title.replace(/^\(\d+\)\s*/, "");
+  document.title = n ? `(${n}) ${base}` : base;
+}
 function toggleFamily(id){ openFamilies[id] = !openFamilies[id]; renderSidebar(); }
 function toggleSub(id){ openSubs[id] = !openSubs[id]; renderSidebar(); }
 function renderSidebar(){
@@ -1936,7 +1990,7 @@ function renderSidebar(){
       <div><div class="brand-title">منظومة بحجابها</div><div class="brand-sub">إدارة موحّدة للأصناف والحسابات</div></div>
     </div>
     <div class="nav-section">
-      ${visibleNav.map(n=>`<div class="nav-item ${currentView===n.id?'active':''}" onclick="goTo('${n.id}')"><span class="nav-icon">${n.icon}</span><span>${n.label}</span></div>`).join("")}
+      ${visibleNav.map(n=>`<div class="nav-item ${currentView===n.id?'active':''}" onclick="goTo('${n.id}')"><span class="nav-icon">${n.icon}</span><span>${n.label}</span>${navBadge(n.id)}</div>`).join("")}
       <div class="nav-item" onclick="logoutAll()" style="margin-top:6px;"><span class="nav-icon">🚪</span><span>تسجيل الخروج</span></div>
     </div>
     ${isViewer ? "" : `<div class="nav-label" style="margin-top:16px;">الأصناف حسب المنتج والتصنيف</div>
@@ -1965,6 +2019,7 @@ function clearPendingFormState(){
   resolveDraftItems = []; resolveDraftPayments = [];
 }
 function goTo(view){
+  if(confirmingStoreOrderId && view!=="pending"){ confirmingStoreOrderId = null; pdDraftItems = []; } // ترك تأكيد طلب المتجر بدون حفظ: يرجع الطلب محجوزاً كما كان
   currentView=view;
   if(view!=="products") currentCatId=null;
   clearPendingFormState();
@@ -1976,6 +2031,8 @@ function openCategory(id){ currentView="products"; currentCatId=id; clearPending
 function render(){
   _ri = null; _ri = riBuild();
   try{ renderCore(); } finally{ _ri = null; }
+  updateTitleBadge();
+  if(currentView==="storeOrders") markStoreOrdersSeen();
 }
 function renderCore(){
   _catTotalsCache = {};
@@ -1989,6 +2046,7 @@ function renderCore(){
   else if(currentView==="purchases"){ title="المشتريات"; sub="فاتورة شراء واحدة يمكن أن تضم أكثر من صنف"; body=renderPurchasesPage(); }
   else if(currentView==="sales"){ title="المبيعات"; sub="فاتورة بيع واحدة يمكن أن تضم أكثر من صنف — مع بيانات العميل"; body=renderSalesPage(); }
   else if(currentView==="pending"){ title="فواتير مبدئية"; sub="بضاعة خارجة مع مندوب التوصيل — تُخصم من المخزون فوراً، وتعود تلقائياً إذا رجع جزء أو كل الفاتورة"; body=renderPendingPage(); }
+  else if(currentView==="storeOrders"){ title="🛍 فواتير مبدئية من المتجر"; sub="طلبات الزبائن من متجر بحجابها — كمياتها محجوزة ومخصومة من المتجر حتى تؤكدها أو ترفضها"; body=renderStoreOrdersPage(); }
   else if(currentView==="inDelivery"){ title="🚚 الطلبيات قيد التوصيل"; sub="محوَّلة لصاحب المتجر أو مندوب/شركة توصيل، بانتظار تسليمها للزبون"; body=renderInDeliveryPage(); }
   else if(currentView==="delivered"){ title="📦 الطلبيات المسلَّمة"; sub="تم تسليمها للزبون، بانتظار التسوية النهائية"; body=renderDeliveredPage(); }
   else if(currentView==="products"){ title="الأصناف والمخزون"; sub="استعراض المخزون والألوان والأرباح لكل صنف"; body=renderProducts(); }
@@ -3445,7 +3503,13 @@ function savePendingInvoice(){
     };
     state.pendingInvoices.push(invoice);
     logActivity(`فاتورة #${invoice.number} (${cityGroupLabel(cityGroup)}) — ${invoice.items.length} صنف بإجمالي ${fmtNum(invoice.totalAmount)}${check.ok?"":" — بها نواقص في المخزون، لم يُحجز شيء"}`);
-    sendAdminTelegramNotification(
+    if(confirmingStoreOrderId){
+      const orderId = confirmingStoreOrderId;
+      confirmingStoreOrderId = null;
+      invoice.source = "store";
+      logActivity(`تأكيد طلب من المتجر الإلكتروني → فاتورة #${invoice.number}`);
+      setTimeout(()=>finalizeConfirmedStoreOrder(orderId, invoice), 0);
+    } else sendAdminTelegramNotification(
       `🆕 <b>طلب جديد #${invoice.number}</b>\n` +
       `📍 ${cityGroupLabel(cityGroup)}${zone?" — "+zone:""}${otherCityName?" — "+otherCityName:""}\n` +
       `📞 ${phone1||"-"}\n` +
@@ -3466,7 +3530,9 @@ function editPendingInvoice(id){
   render();
 }
 function cancelEditPending(){
-  editingPendingId = null; pdDraftItems = [];
+  const wasStore = !!confirmingStoreOrderId;
+  editingPendingId = null; pdDraftItems = []; confirmingStoreOrderId = null;
+  if(wasStore){ currentView = "storeOrders"; }
   pdDraftDate = null; pdDraftCityGroup = "tripoli"; pdDraftPhone1 = ""; pdDraftPhone2 = ""; pdDraftZone = ""; pdDraftDeliveryPrice = ""; pdDraftOtherCityName = ""; pdDraftOtherZone = ""; pdDraftCity = ""; pdDraftNotes = "";
   render();
 }
@@ -4161,6 +4227,7 @@ function renderPendingPage(){
     <div class="viewer-editable-zone">
     <div class="section">
       <div class="section-title">🕓 فاتورة جديدة (تُعطى لمندوب التوصيل)</div>
+      ${confirmingStoreOrderId ? `<div class="hint-box hint-ok">🛍 تأكيد طلب من المتجر — راجع البيانات وأضف سعر التوصيل ثم اضغط «حفظ الفاتورة». <a href="#" onclick="cancelEditPending();return false;">إلغاء والرجوع للطلبات</a></div>` : ""}
       <div class="section-hint">تُخصم الكمية من المخزون المتاح فور حفظ هذه الفاتورة (تصبح "محجوزة" مع المندوب) — وإذا رجع جزء أو كل الفاتورة عند التسوية، تعود الكمية المرتجعة تلقائياً إلى المخزون</div>
       ${editBanner}
       <div class="form-row">
@@ -4635,8 +4702,8 @@ create policy "public read catalog" on public_catalog for select using (true);
 create policy "admin write catalog" on public_catalog for insert with check (auth.role() = 'authenticated');
 create policy "admin update catalog" on public_catalog for update using (auth.role() = 'authenticated') with check (auth.role() = 'authenticated');
 
--- customer_orders: أي زبون يضيف طلباً، لكن لا يقرأ طلبات غيره؛ المدير فقط يقرأ/يعدّل/يحذف
-create policy "public insert orders" on customer_orders for insert with check (true);
+-- customer_orders: الزبونة ترسل طلبها فقط عبر دالة place_store_order (ملف supabase/store-orders.sql) التي تفحص الكمية وتحجزها؛
+-- لا إضافة مباشرة ولا قراءة لطلبات الغير؛ المدير فقط يقرأ/يعدّل/يحذف
 create policy "admin read orders" on customer_orders for select using (auth.role() = 'authenticated');
 create policy "admin update orders" on customer_orders for update using (auth.role() = 'authenticated') with check (auth.role() = 'authenticated');
 create policy "admin delete orders" on customer_orders for delete using (auth.role() = 'authenticated');
@@ -5103,6 +5170,13 @@ function shortageReservedQty(catId, color){
   return sum;
 }
 function buildPublicCatalogData(){
+  // طلبات المتجر تخصمها قاعدة البيانات نفسها (get_store_catalog)، فلا تُخصم هنا مرة ثانية
+  const prev = _excludeStoreRes;
+  _excludeStoreRes = true; _catTotalsCache = {};
+  try{ return buildPublicCatalogDataCore(); }
+  finally{ _excludeStoreRes = prev; _catTotalsCache = {}; }
+}
+function buildPublicCatalogDataCore(){
   const best = bestSellerCatIds();
   const newSince = daysAgoStr(14);
   return state.categories.filter(c=>c.onlineEnabled).map(c=>{
@@ -5317,23 +5391,75 @@ function setColorImage(catId, color, val){
   saveState(); render();
   autoRepublishIfNeeded(catId);
 }
-async function refreshCustomerOrders(){
-  if(!supabaseClient){ alert("يجب الاتصال بقاعدة البيانات السحابية أولاً من صفحة الحسابات."); return; }
+async function refreshCustomerOrders(silent){
+  if(!supabaseClient){ if(!silent) alert("يجب الاتصال بقاعدة البيانات السحابية أولاً من صفحة الحسابات."); return; }
   try{
     const { data, error } = await supabaseClient.from("customer_orders").select("*").eq("status","new").order("created_at",{ascending:false});
     if(error) throw error;
+    const before = new Set(customerOrdersCache.map(o=>o.id));
+    const hadLoaded = _storeOrdersLoaded;
     customerOrdersCache = data || [];
+    _storeOrdersLoaded = true;
+    const fresh = customerOrdersCache.filter(o=>!before.has(o.id) && !o.seen_at);
+    if(hadLoaded && fresh.length) announceNewStoreOrders(fresh.length);
     render();
   }catch(e){
-    alert("تعذّر تحميل الطلبات: " + (e && e.message ? e.message : e) + "\n\nتأكد من إنشاء جدول customer_orders كما في التعليمات.");
+    if(!silent) alert("تعذّر تحميل الطلبات: " + (e && e.message ? e.message : e) + "\n\nتأكد من إنشاء جدول customer_orders كما في التعليمات.");
   }
+}
+async function loadStoreSettings(){
+  if(!supabaseClient) return;
+  try{
+    const { data, error } = await supabaseClient.from("store_settings").select("*").eq("id",1).maybeSingle();
+    if(!error && data){ storeSettings = data; storeSettingsLoaded = true; render(); }
+  }catch(e){}
+}
+function playOrderSound(){
+  try{
+    const Ctx = window.AudioContext || window.webkitAudioContext; if(!Ctx) return;
+    const ctx = new Ctx();
+    [0, 0.22, 0.44].forEach((t,i)=>{
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = "sine"; o.frequency.value = [880, 1175, 1568][i];
+      g.gain.setValueAtTime(0.0001, ctx.currentTime+t);
+      g.gain.exponentialRampToValueAtTime(0.35, ctx.currentTime+t+0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime+t+0.2);
+      o.connect(g); g.connect(ctx.destination); o.start(ctx.currentTime+t); o.stop(ctx.currentTime+t+0.22);
+    });
+    setTimeout(()=>{ try{ ctx.close(); }catch(e){} }, 1500);
+  }catch(e){}
+}
+function announceNewStoreOrders(n){
+  playOrderSound();
+  if(currentView==="storeOrders") return;
+  const old = document.getElementById("storeOrderToast"); if(old) old.remove();
+  const t = document.createElement("div");
+  t.id = "storeOrderToast"; t.className = "store-order-toast";
+  t.textContent = `🛍 ${n===1 ? "طلب جديد" : n+" طلبات جديدة"} من المتجر — اضغط للفتح`;
+  t.onclick = ()=>{ t.remove(); goTo("storeOrders"); };
+  document.body.appendChild(t);
+  setTimeout(()=>{ if(t.parentNode) t.remove(); }, 20000);
+}
+async function markStoreOrdersSeen(){
+  if(_markingSeen || !supabaseClient || currentRole==="viewer") return;
+  const ids = unseenStoreOrders().map(o=>o.id);
+  if(!ids.length) return;
+  _markingSeen = true;
+  const nowIso = new Date().toISOString();
+  try{
+    const { error } = await supabaseClient.from("customer_orders").update({ seen_at: nowIso }).in("id", ids);
+    if(!error) customerOrdersCache.forEach(o=>{ if(ids.includes(o.id)) o.seen_at = nowIso; });
+    else console.error("mark seen failed", error);
+  }catch(e){ console.error("mark seen failed", e); }
+  _markingSeen = false;
+  renderSidebar(); updateTitleBadge();
 }
 function setupOnlineOrdersRealtime(){
   if(!supabaseClient || onlineStoreChannel) return;
   try{
     onlineStoreChannel = supabaseClient.channel("customer_orders_sync")
-      .on("postgres_changes", { event:"INSERT", schema:"public", table:"customer_orders" }, ()=>{
-        refreshCustomerOrders();
+      .on("postgres_changes", { event:"*", schema:"public", table:"customer_orders" }, ()=>{
+        refreshCustomerOrders(true);
       })
       .subscribe();
   }catch(e){ console.error("Orders realtime subscribe failed", e); }
@@ -5390,53 +5516,150 @@ function setupCourierReturnsRealtime(){
       .subscribe();
   }catch(e){ console.error("Courier returns realtime subscribe failed", e); }
 }
-async function importCustomerOrder(orderId){
+/* «تأكيد»: يفتح فورم الفاتورة المبدئية معبّأ من الطلب. عند الحفظ تُنشأ الفاتورة وينتقل الطلب إلى «تم التأكيد». */
+function confirmStoreOrder(orderId){
+  if(currentRole==="viewer"){ alert("وضع المشاهدة فقط لا يسمح بتأكيد الطلبات."); return; }
   const order = customerOrdersCache.find(o=>o.id===orderId);
   if(!order) return;
-  const od = order.order_data;
+  const od = order.order_data || {};
   const items = [];
+  const missing = [];
   (od.items||[]).forEach(it=>{
     const cat = state.categories.find(c=>c.id===it.catId);
-    if(!cat) return;
-    items.push({catId: cat.id, catName: cat.name, color: it.color||"", price: Number(it.price)||0, qty: Number(it.qty)||0, total: Math.round((Number(it.price)||0)*(Number(it.qty)||0)*100)/100});
+    if(!cat){ missing.push(it.catName||it.catId); return; }
+    const price = Number(it.price)||0, qty = Number(it.qty)||0;
+    items.push({catId: cat.id, catName: cat.name, color: it.color||"", price, qty, total: Math.round(price*qty*100)/100});
   });
-  if(!items.length){ alert("لا توجد أصناف صالحة في هذا الطلب"); return; }
+  if(!items.length){ alert("لا توجد أصناف صالحة في هذا الطلب (ربما حُذفت من المنظومة)"); return; }
+  if(missing.length) alert("تنبيه: هذه الأصناف لم تعد موجودة في المنظومة ولن تُضاف: " + missing.join("، "));
   const cityGroup = od.cityGroup==="tripoli" || od.cityGroup==="other" ? od.cityGroup : cityGroupOf(od.city||"");
-  const otherCityName = cityGroup==="other" ? (od.otherCityName||"") : "";
-  const zone = cityGroup==="tripoli" ? (od.zone||"") : "";
-  const otherZone = cityGroup==="other" ? (od.otherZone||"") : "";
-  const number = cityGroup==="tripoli" ? state.nextPendingInvoiceNoTripoli++ : state.nextPendingInvoiceNoOther++;
-  const totalAmount = items.reduce((s,it)=>s+it.total,0);
-  const check = checkPendingStockAvailability(items);
-  const invoice = {
-    id:"pdinv_"+Math.random().toString(36).slice(2), number, cityGroup,
-    date: todayStr(), phone1: od.phone1||"", phone2: od.phone2||"", city: od.city||"", otherCityName, otherZone, notes: "طلب من المتجر الإلكتروني" + (od.notes?" — "+od.notes:""),
-    zone, deliveryPrice: 0, deliveryAccountAssigned: null,
-    courierType: null, courierName: "", deliveryStage: "pending", courierResolution: null, courierReturnedFlag: false, courierReturnFeeNote: "", cancelledDate: null, nonReceiptReason: "",
-    items,
-    totalAmount: Math.round(totalAmount*100)/100,
-    status: check.ok ? "pending" : "shortage", payments: [], cardFeeApplied:false, cardFeeAmount:0, resolvedDate:null, returnedNote:""
-  };
-  state.pendingInvoices.push(invoice);
-  logActivity(`استيراد طلب من المتجر الإلكتروني → فاتورة #${invoice.number} (${cityGroupLabel(cityGroup)})`);
-  try{
-    if(supabaseClient){
-      await supabaseClient.from("customer_orders").update({status:"imported"}).eq("id", orderId);
-    }
-  }catch(e){ console.error("Failed to mark order imported", e); }
-  customerOrdersCache = customerOrdersCache.filter(o=>o.id!==orderId);
-  saveState(); render();
-  alert(`تم استيراد الطلب كفاتورة ${cityGroupLabel(cityGroup)} #${invoice.number}${check.ok?"":" — ⚠ بها نواقص في المخزون"}`);
+  editingPendingId = null;
+  confirmingStoreOrderId = orderId;
+  pdDraftItems = items;
+  pdDraftDate = todayStr(); pdDraftCityGroup = cityGroup;
+  pdDraftPhone1 = od.phone1||""; pdDraftPhone2 = od.phone2||"";
+  // منطقة طرابلس: نطابق ما كتبته الزبونة مع مناطق التوصيل المسجّلة فيُعبّأ سعر التوصيل تلقائياً، وإلا نكتبها في الملاحظات ليختارها بهاء
+  const norm = t=>(t||"").replace(/[أإآ]/g,"ا").replace(/ة/g,"ه").replace(/ى/g,"ي").replace(/^ال/,"").replace(/\s+/g," ").trim();
+  const zoneMatch = cityGroup==="tripoli" && od.zone ? state.deliveryZones.find(z=>norm(z.name)===norm(od.zone)) : null;
+  pdDraftZone = zoneMatch ? zoneMatch.name : ""; pdDraftDeliveryPrice = zoneMatch ? zoneMatch.price : "";
+  pdDraftOtherCityName = cityGroup==="other" ? (od.otherCityName||"") : ""; pdDraftOtherZone = cityGroup==="other" ? (od.otherZone||"") : "";
+  pdDraftCity = od.city||"";
+  pdDraftNotes = "طلب من المتجر الإلكتروني" + (cityGroup==="tripoli" && od.zone && !zoneMatch ? " — المنطقة كما كتبتها الزبونة: " + od.zone : "") + (od.notes ? " — " + od.notes : "");
+  currentView = "pending"; clearPendingFormState(); closeSidebar(); render();
+  try{ window.scrollTo(0,0); }catch(e){}
 }
-async function dismissCustomerOrder(orderId){
-  if(!(await showCustomConfirm("سيتم تجاهل هذا الطلب دون إنشاء فاتورة. هل أنت متأكد؟"))) return;
+/* بعد حفظ الفاتورة: ننشر الكميات أولاً (الفاتورة صارت تحجز في المنظومة) ثم نعلّم الطلب «تم التأكيد» فيتوقف حجز قاعدة البيانات،
+   فلا تظهر الكمية متوفرة في المتجر ولو للحظة */
+async function finalizeConfirmedStoreOrder(orderId, invoice){
+  try{
+    await flushSaveState();
+    if(supabaseClient) await publishOnlineCatalog(true);
+    if(supabaseClient){
+      const { error } = await supabaseClient.from("customer_orders").update({ status: "imported" }).eq("id", orderId);
+      if(error) throw error;
+    }
+    customerOrdersCache = customerOrdersCache.filter(o=>o.id!==orderId);
+    render();
+  }catch(e){
+    console.error("Failed to mark order imported", e);
+    alert("تم حفظ الفاتورة #" + invoice.number + "، لكن تعذّر تعليم الطلب «تم التأكيد». اضغط «رفض» على الطلب في قسم فواتير المتجر حتى لا يُحجز مرتين.");
+  }
+}
+async function rejectStoreOrder(orderId){
+  if(currentRole==="viewer"){ alert("وضع المشاهدة فقط لا يسمح برفض الطلبات."); return; }
+  if(!(await showCustomConfirm("رفض هذا الطلب؟ ترجع كمياته للمتجر فوراً، وتظهر للزبونة في «تتبع الطلب» أنه أُلغي."))) return;
   try{
     if(supabaseClient){
-      await supabaseClient.from("customer_orders").update({status:"dismissed"}).eq("id", orderId);
+      const { error } = await supabaseClient.from("customer_orders").update({ status: "rejected" }).eq("id", orderId);
+      if(error) throw error;
     }
-  }catch(e){ console.error("Failed to dismiss order", e); }
-  customerOrdersCache = customerOrdersCache.filter(o=>o.id!==orderId);
-  render();
+    customerOrdersCache = customerOrdersCache.filter(o=>o.id!==orderId);
+    if(confirmingStoreOrderId===orderId) confirmingStoreOrderId = null;
+    logActivity("رفض طلب من المتجر الإلكتروني");
+    saveState(); render();
+  }catch(e){ alert("تعذّر رفض الطلب: " + (e && e.message ? e.message : e)); }
+}
+async function saveStoreSettings(){
+  if(currentRole==="viewer") return;
+  const perPhone = parseInt(document.getElementById("ss_phone").value);
+  const perIp = parseInt(document.getElementById("ss_ip").value);
+  if(!(perPhone>=1 && perPhone<=50) || !(perIp>=1 && perIp<=100)){ alert("القيم غير صحيحة: الحدود أرقام موجبة."); return; }
+  try{
+    const { data, error } = await supabaseClient.from("store_settings").update({ max_per_phone_hour: perPhone, max_per_ip_hour: perIp }).eq("id",1).select();
+    if(error) throw error;
+    if(!data || !data.length) throw new Error("جدول الإعدادات غير موجود");
+    storeSettings = Object.assign({}, storeSettings, { max_per_phone_hour: perPhone, max_per_ip_hour: perIp });
+    storeSettingsLoaded = true;
+    alert("تم حفظ الإعدادات ✅"); render();
+  }catch(e){ alert("تعذّر الحفظ: " + (e && e.message ? e.message : e) + "\n\nتأكد من تشغيل ملف supabase/store-orders.sql في Supabase."); }
+}
+async function sendTelegramTest(){
+  if(!telegramReady()) return;
+  const r = await sendAdminTelegramNotification("✅ تجربة إشعارات منظومة بحجابها — لو وصلتك هذه الرسالة فالإشعارات تعمل");
+  if(r==="ok") alert("تم الإرسال ✅ — تأكد أنها وصلت لكل المحادثات والقروبات المسجّلة.");
+  else if(r==="not_configured") alert("لم تُضبط إشعارات تيليجرام بعد: ضع توكن البوت وأرقام المحادثات في Supabase (SQL Editor) كما في آخر ملف store-orders.sql.");
+  else alert("تعذّر الإرسال. تأكد من الاتصال ومن تشغيل ملف store-orders.sql.");
+}
+function fmtDateTime(iso){
+  try{ return new Date(iso).toLocaleString("ar-LY", {dateStyle:"short", timeStyle:"short"}); }catch(e){ return iso||"-"; }
+}
+function renderStoreOrdersPage(){
+  const isViewer = currentRole==="viewer";
+  if(!supabaseClient) return `<div class="section"><div class="section-title">⚠ غير متصل بقاعدة البيانات السحابية</div><div class="section-hint">طلبات المتجر تحتاج الاتصال بـ Supabase من صفحة الحسابات.</div></div>`;
+  const list = customerOrdersCache.filter(o=>o.status==="new").slice().sort((a,b)=> new Date(b.created_at)-new Date(a.created_at));
+  const active = list;
+  const card = (o)=>{
+    const od = o.order_data || {};
+    const items = od.items||[];
+    const total = od.total!==undefined ? Number(od.total) : items.reduce((s,it)=>s+(Number(it.price)||0)*(Number(it.qty)||0),0);
+    const place = od.cityGroup==="tripoli" ? ("طرابلس" + (od.zone?" — "+od.zone:"")) : ((od.otherCityName||"مدن أخرى") + (od.otherZone?" — "+od.otherZone:""));
+    const itemsHtml = items.map(it=>{
+      const cat = state.categories.find(c=>c.id===it.catId);
+      let warn = "";
+      if(!cat) warn = ` <span class="tag" style="background:var(--danger-soft);color:var(--danger);">غير موجود في المنظومة</span>`;
+      return `<li>${esc(cat?catFullLabel(cat):(it.catName||"-"))}${it.color?" — <b>"+esc(it.color)+"</b>":""} × ${fmtNum(it.qty)} <span style="color:var(--muted);">(${fmt(it.price)})</span>${warn}</li>`;
+    }).join("");
+    const status = `<span class="tag" style="background:#FFF3D6;color:#8A5A00;">🔒 محجوز لين تأكد أو ترفض</span>`;
+    return `<div class="store-order-card ${o.seen_at?'':'unseen'}">
+      <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center;">
+        <div><b>${esc(od.phone1||"-")}</b>${od.phone2?" / "+esc(od.phone2):""} ${o.seen_at?"":'<span class="tag" style="background:#D93636;color:#fff;">جديد</span>'}</div>
+        <div style="font-size:12px;color:var(--muted);">${fmtDateTime(o.created_at)}</div>
+      </div>
+      <div style="margin:6px 0;font-size:13px;">📍 ${esc(place)} — ${esc(od.city||"-")}</div>
+      ${od.notes?`<div style="font-size:12.5px;color:var(--muted);margin-bottom:6px;">📝 ${esc(od.notes)}</div>`:""}
+      <ul style="margin:6px 0 8px;padding-right:18px;font-size:13px;line-height:1.8;">${itemsHtml}</ul>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <div><b>${fmt(total)}</b> ${status}</div>
+        ${isViewer ? "" : `<div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="btn gold" onclick="confirmStoreOrder('${o.id}')">✅ تأكيد ← فاتورة مبدئية</button>
+          <button class="btn ghost" style="color:var(--danger);" onclick="rejectStoreOrder('${o.id}')">✖ رفض</button>
+        </div>`}
+      </div>
+    </div>`;
+  };
+  const settingsHtml = isViewer ? "" : `
+    <div class="section">
+      <details>
+        <summary class="section-title" style="cursor:pointer;">⚙ إعدادات الطلبات والإشعارات</summary>
+        <div class="form-row" style="margin-top:10px;">
+          <div class="field"><label>أقصى طلبات لنفس الرقم في الساعة</label><input type="number" id="ss_phone" min="1" value="${esc(String(storeSettings.max_per_phone_hour))}"></div>
+          <div class="field"><label>أقصى طلبات لنفس الجهاز/الشبكة في الساعة</label><input type="number" id="ss_ip" min="1" value="${esc(String(storeSettings.max_per_ip_hour))}"></div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn gold" onclick="saveStoreSettings()">💾 حفظ الإعدادات</button>
+          <button class="btn secondary" onclick="sendTelegramTest()">📨 رسالة تجربة لتيليجرام</button>
+        </div>
+        <div class="section-hint" style="margin-top:10px;">أرقام تيليجرام والقروبات تُضاف من Supabase ← SQL Editor (الخطوات في آخر ملف <code>supabase/store-orders.sql</code>).${storeSettingsLoaded?"":"<br>⚠ لم تُقرأ الإعدادات من قاعدة البيانات — شغّل ملف store-orders.sql أولاً."}</div>
+      </details>
+    </div>`;
+  return `
+    <div class="section">
+      <div class="section-title">🔒 طلبات بانتظار التأكيد (${active.length})</div>
+      <div class="section-hint">كميات هذه الطلبات مخصومة من المتجر ومحجوزة في المنظومة. <b>تأكيد</b> يفتح فورم الفاتورة المبدئية معبّأ (أضف سعر التوصيل ثم احفظ)، و<b>رفض</b> يرجع الكمية للمتجر فوراً. الطلب يقعد محجوز بدون مدة لين تأكده أو ترفضه.</div>
+      <button class="btn secondary viewer-safe" onclick="refreshCustomerOrders()">🔄 تحديث</button>
+      <div style="margin-top:12px;">${active.map(card).join("") || '<div class="empty-row" style="padding:14px;">لا توجد طلبات بانتظار التأكيد</div>'}</div>
+    </div>
+    ${settingsHtml}`;
 }
 /* تقرير الأصناف التي لا يساوي فيها مجموع كميات الألوان المخزونَ الكلي، مع الفواتير التي سُجّلت بدون لون */
 function stockMismatchReport(){
@@ -5525,20 +5748,7 @@ function renderOnlineStoreAdmin(){
     }
   })() : "";
 
-  const ordersRows = customerOrdersCache.map(o=>{
-    const od = o.order_data || {};
-    const itemsHtml = (od.items||[]).map(it=>{
-      const cat = state.categories.find(c=>c.id===it.catId);
-      return `<li>${esc(cat?cat.name:it.catId)}${it.color?" — "+esc(it.color):""}: ${fmtNum(it.qty)} × ${fmtNum(it.price)}</li>`;
-    }).join("");
-    const total = (od.items||[]).reduce((s,it)=>s+(Number(it.price)||0)*(Number(it.qty)||0),0);
-    const odCity = od.cityGroup==="tripoli" ? "طرابلس" : (od.otherCityName || "-");
-    const odZone = od.cityGroup==="tripoli" ? (od.zone||"-") : (od.otherZone||"-");
-    return `<tr><td>${fmtDate(o.created_at)}</td><td>${esc(od.phone1||"-")}${od.phone2?" / "+esc(od.phone2):""}</td><td>${esc(odCity)}</td><td>${esc(odZone)}</td><td>${esc(od.city||"-")}</td>
-      <td><details><summary>عرض (${(od.items||[]).length})</summary><ul>${itemsHtml}</ul></details></td>
-      <td>${fmt(total)}</td>
-      <td style="display:flex;gap:6px;flex-wrap:wrap;"><button class="btn gold viewer-safe" onclick="importCustomerOrder('${o.id}')">✅ استيراد كفاتورة</button><button class="btn ghost viewer-safe" onclick="dismissCustomerOrder('${o.id}')">تجاهل</button></td></tr>`;
-  }).join("") || `<tr><td colspan="8" class="empty-row">لا توجد طلبات جديدة — اضغط "تحديث" للتحقق</td></tr>`;
+
 
   return `
     <div class="section">
@@ -5565,13 +5775,9 @@ function renderOnlineStoreAdmin(){
     </div>` : ""}
 
     <div class="section">
-      <div class="section-title">📥 طلبات الزبائن الجديدة</div>
-      <div class="section-hint">راجع كل طلب واستورده كفاتورة مبدئية عادية (سيمر بنفس فحص توفر المخزون)، أو تجاهله إذا لم يكن صالحاً</div>
-      <button class="btn secondary viewer-safe" onclick="refreshCustomerOrders()">🔄 تحديث الطلبات</button>
-      <div class="table-wrap" style="margin-top:14px;max-height:420px;">
-        <table><thead><tr><th>التاريخ</th><th>الهاتف</th><th>المدينة</th><th>المنطقة</th><th>العنوان</th><th>الأصناف</th><th>الإجمالي التقديري</th><th></th></tr></thead>
-        <tbody>${ordersRows}</tbody></table>
-      </div>
+      <div class="section-title">📥 طلبات الزبائن</div>
+      <div class="section-hint">طلبات الزبائن انتقلت لقسم <b>«فواتير مبدئية من المتجر»</b> تحت الفواتير المبدئية.</div>
+      <button class="btn gold viewer-safe" onclick="goTo('storeOrders')">🛍 فتح فواتير مبدئية من المتجر${unseenStoreOrders().length?` (${unseenStoreOrders().length} جديد)`:""}</button>
     </div>
   `;
 }

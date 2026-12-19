@@ -350,11 +350,7 @@ async function submitNonReceipt(invId){
     saveOverride(invId, {nonReceiptReason: reason});
     nonReceiptPromptId = null;
     render();
-    sendAdminTelegramNotification(
-      `🔴 <b>الفاتورة #${inv?inv.number:"-"} — عدم استلام الزبون</b>\n` +
-      `👤 المندوب: ${loggedInName}\n` +
-      `📝 السبب: ${reason}`
-    );
+    // إشعار تيليجرام يُرسل الآن من قاعدة البيانات (store-orders.sql) — لا يُرسل من هنا
   }catch(e){
     alert("تعذّر حفظ السبب: " + (e && e.message ? e.message : e));
   }
@@ -566,18 +562,7 @@ async function submitSettlement(invId){
     settlingId = null;
     activeTab = "delivered";
     render();
-    const totalOrigQty = inv ? inv.items.reduce((s,it)=>s+(Number(it.qty)||0),0) : 0;
-    const totalSoldQty = settleItems.reduce((s,it)=>s+(Number(it.soldQty)||0),0);
-    let statusLabel, emoji;
-    if(totalOrigQty>0 && totalSoldQty===0){ statusLabel = "مرتجع بالكامل"; emoji = "🟠"; }
-    else if(totalSoldQty<totalOrigQty){ statusLabel = "مرتجع جزئي"; emoji = "🟡"; }
-    else { statusLabel = "تم التسليم بالكامل"; emoji = "🟢"; }
-    sendAdminTelegramNotification(
-      `${emoji} <b>الفاتورة #${inv?inv.number:"-"} — ${statusLabel}</b>\n` +
-      `👤 المندوب: ${loggedInName}\n` +
-      `💰 المبلغ المحصّل: ${fmt(soldTotal)}` +
-      (shortfall>0.01 ? `\n⚠ المستلم أقل من المبيعات بـ ${fmt(shortfall)}` : "")
-    );
+    // إشعار تيليجرام يُرسل الآن من قاعدة البيانات (store-orders.sql) — لا يُرسل من هنا
     alert("تم إرسال التسوية بنجاح ✅ سيراجعها صاحب المتجر قريباً");
   }catch(e){
     alert("تعذّر إرسال التسوية: " + (e && e.message ? e.message : e));
