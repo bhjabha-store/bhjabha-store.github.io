@@ -704,16 +704,15 @@ let onlineStoreChannel = null;
 /* ==================== فواتير مبدئية من المتجر ====================
    طلب الزبونة يُحجز في قاعدة البيانات لحظة إرساله (place_store_order) وينقص من المتجر فوراً.
    داخل المنظومة يُحسب الطلب الجديد محجوزاً مثل الفاتورة المبدئية حتى يُؤكَّد أو يُرفض أو ينتهي وقت حجزه. */
-let storeSettings = { hold_hours: 24, max_per_phone_hour: 2, max_per_ip_hour: 5 };
+let storeSettings = { max_per_phone_hour: 2, max_per_ip_hour: 5 };
 let storeSettingsLoaded = false;
 let confirmingStoreOrderId = null;
 let _excludeStoreRes = false;
 let _markingSeen = false;
 let _storeOrdersLoaded = false;
-function storeHoldMs(){ return (Number(storeSettings.hold_hours)||24) * 3600000; }
-function storeOrderExpired(o){ return (Date.now() - new Date(o.created_at).getTime()) > storeHoldMs(); }
 function openStoreOrders(){
-  return customerOrdersCache.filter(o=>o.status==="new" && !storeOrderExpired(o) && o.id!==confirmingStoreOrderId);
+  // الطلب يبقى محجوزاً بلا مدة حتى يضغط بهاء «تأكيد» أو «رفض»
+  return customerOrdersCache.filter(o=>o.status==="new" && o.id!==confirmingStoreOrderId);
 }
 function storeResQty(catId, color){
   if(_excludeStoreRes) return 0;
@@ -5582,15 +5581,14 @@ async function rejectStoreOrder(orderId){
 }
 async function saveStoreSettings(){
   if(currentRole==="viewer") return;
-  const hold = parseFloat(document.getElementById("ss_hold").value);
   const perPhone = parseInt(document.getElementById("ss_phone").value);
   const perIp = parseInt(document.getElementById("ss_ip").value);
-  if(!(hold>=1 && hold<=168) || !(perPhone>=1 && perPhone<=50) || !(perIp>=1 && perIp<=100)){ alert("القيم غير صحيحة: وقت الحجز من 1 إلى 168 ساعة، والحدود أرقام موجبة."); return; }
+  if(!(perPhone>=1 && perPhone<=50) || !(perIp>=1 && perIp<=100)){ alert("القيم غير صحيحة: الحدود أرقام موجبة."); return; }
   try{
-    const { data, error } = await supabaseClient.from("store_settings").update({ hold_hours: hold, max_per_phone_hour: perPhone, max_per_ip_hour: perIp }).eq("id",1).select();
+    const { data, error } = await supabaseClient.from("store_settings").update({ max_per_phone_hour: perPhone, max_per_ip_hour: perIp }).eq("id",1).select();
     if(error) throw error;
     if(!data || !data.length) throw new Error("جدول الإعدادات غير موجود");
-    storeSettings = Object.assign({}, storeSettings, { hold_hours: hold, max_per_phone_hour: perPhone, max_per_ip_hour: perIp });
+    storeSettings = Object.assign({}, storeSettings, { max_per_phone_hour: perPhone, max_per_ip_hour: perIp });
     storeSettingsLoaded = true;
     alert("تم حفظ الإعدادات ✅"); render();
   }catch(e){ alert("تعذّر الحفظ: " + (e && e.message ? e.message : e) + "\n\nتأكد من تشغيل ملف supabase/store-orders.sql في Supabase."); }
@@ -5605,20 +5603,13 @@ async function sendTelegramTest(){
 function fmtDateTime(iso){
   try{ return new Date(iso).toLocaleString("ar-LY", {dateStyle:"short", timeStyle:"short"}); }catch(e){ return iso||"-"; }
 }
-function storeOrderTimeLeft(o){
-  const ms = new Date(o.created_at).getTime() + storeHoldMs() - Date.now();
-  if(ms<=0) return "";
-  const h = Math.floor(ms/3600000), m = Math.floor((ms%3600000)/60000);
-  return h ? `${h} ساعة${m?" و"+m+" دقيقة":""}` : `${m} دقيقة`;
-}
 function renderStoreOrdersPage(){
   const isViewer = currentRole==="viewer";
   if(!supabaseClient) return `<div class="section"><div class="section-title">⚠ غير متصل بقاعدة البيانات السحابية</div><div class="section-hint">طلبات المتجر تحتاج الاتصال بـ Supabase من صفحة الحسابات.</div></div>`;
   const list = customerOrdersCache.filter(o=>o.status==="new").slice().sort((a,b)=> new Date(b.created_at)-new Date(a.created_at));
-  const active = list.filter(o=>!storeOrderExpired(o)), expired = list.filter(o=>storeOrderExpired(o));
+  const active = list;
   const card = (o)=>{
     const od = o.order_data || {};
-    const exp = storeOrderExpired(o);
     const items = od.items||[];
     const total = od.total!==undefined ? Number(od.total) : items.reduce((s,it)=>s+(Number(it.price)||0)*(Number(it.qty)||0),0);
     const place = od.cityGroup==="tripoli" ? ("طرابلس" + (od.zone?" — "+od.zone:"")) : ((od.otherCityName||"مدن أخرى") + (od.otherZone?" — "+od.otherZone:""));
@@ -5626,16 +5617,10 @@ function renderStoreOrdersPage(){
       const cat = state.categories.find(c=>c.id===it.catId);
       let warn = "";
       if(!cat) warn = ` <span class="tag" style="background:var(--danger-soft);color:var(--danger);">غير موجود في المنظومة</span>`;
-      else if(exp){
-        const avail = itemAvailableQty(cat.id, it.color||"");
-        if((Number(it.qty)||0) > avail) warn = ` <span class="tag" style="background:var(--danger-soft);color:var(--danger);">المتوفر الآن ${fmtNum(avail)}</span>`;
-      }
       return `<li>${esc(cat?catFullLabel(cat):(it.catName||"-"))}${it.color?" — <b>"+esc(it.color)+"</b>":""} × ${fmtNum(it.qty)} <span style="color:var(--muted);">(${fmt(it.price)})</span>${warn}</li>`;
     }).join("");
-    const status = exp
-      ? `<span class="tag" style="background:#F0EBDD;color:var(--muted);">⌛ انتهى الحجز — الكمية رجعت للمتجر</span>`
-      : `<span class="tag" style="background:#FFF3D6;color:#8A5A00;">🔒 محجوز — باقي ${storeOrderTimeLeft(o)}</span>`;
-    return `<div class="store-order-card ${o.seen_at?'':'unseen'} ${exp?'expired':''}">
+    const status = `<span class="tag" style="background:#FFF3D6;color:#8A5A00;">🔒 محجوز لين تأكد أو ترفض</span>`;
+    return `<div class="store-order-card ${o.seen_at?'':'unseen'}">
       <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center;">
         <div><b>${esc(od.phone1||"-")}</b>${od.phone2?" / "+esc(od.phone2):""} ${o.seen_at?"":'<span class="tag" style="background:#D93636;color:#fff;">جديد</span>'}</div>
         <div style="font-size:12px;color:var(--muted);">${fmtDateTime(o.created_at)}</div>
@@ -5655,9 +5640,8 @@ function renderStoreOrdersPage(){
   const settingsHtml = isViewer ? "" : `
     <div class="section">
       <details>
-        <summary class="section-title" style="cursor:pointer;">⚙ إعدادات الحجز والإشعارات</summary>
+        <summary class="section-title" style="cursor:pointer;">⚙ إعدادات الطلبات والإشعارات</summary>
         <div class="form-row" style="margin-top:10px;">
-          <div class="field"><label>مدة حجز الطلب (ساعات)</label><input type="number" id="ss_hold" min="1" max="168" value="${esc(String(storeSettings.hold_hours))}"></div>
           <div class="field"><label>أقصى طلبات لنفس الرقم في الساعة</label><input type="number" id="ss_phone" min="1" value="${esc(String(storeSettings.max_per_phone_hour))}"></div>
           <div class="field"><label>أقصى طلبات لنفس الجهاز/الشبكة في الساعة</label><input type="number" id="ss_ip" min="1" value="${esc(String(storeSettings.max_per_ip_hour))}"></div>
         </div>
@@ -5671,15 +5655,10 @@ function renderStoreOrdersPage(){
   return `
     <div class="section">
       <div class="section-title">🔒 طلبات بانتظار التأكيد (${active.length})</div>
-      <div class="section-hint">كميات هذه الطلبات مخصومة من المتجر ومحجوزة في المنظومة. <b>تأكيد</b> يفتح فورم الفاتورة المبدئية معبّأ (أضف سعر التوصيل ثم احفظ)، و<b>رفض</b> يرجع الكمية للمتجر فوراً. الطلب الذي لا يُؤكَّد خلال ${fmtNum(storeSettings.hold_hours)} ساعة ترجع كميته وحدها.</div>
+      <div class="section-hint">كميات هذه الطلبات مخصومة من المتجر ومحجوزة في المنظومة. <b>تأكيد</b> يفتح فورم الفاتورة المبدئية معبّأ (أضف سعر التوصيل ثم احفظ)، و<b>رفض</b> يرجع الكمية للمتجر فوراً. الطلب يقعد محجوز بدون مدة لين تأكده أو ترفضه.</div>
       <button class="btn secondary viewer-safe" onclick="refreshCustomerOrders()">🔄 تحديث</button>
       <div style="margin-top:12px;">${active.map(card).join("") || '<div class="empty-row" style="padding:14px;">لا توجد طلبات بانتظار التأكيد</div>'}</div>
     </div>
-    ${expired.length ? `<div class="section">
-      <div class="section-title">⌛ انتهى وقت حجزها (${expired.length})</div>
-      <div class="section-hint">رجعت كمياتها للمتجر. يمكنك تأكيدها إذا كانت الألوان ما زالت متوفرة، أو رفضها.</div>
-      <div style="margin-top:12px;">${expired.map(card).join("")}</div>
-    </div>` : ""}
     ${settingsHtml}`;
 }
 /* تقرير الأصناف التي لا يساوي فيها مجموع كميات الألوان المخزونَ الكلي، مع الفواتير التي سُجّلت بدون لون */

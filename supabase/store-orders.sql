@@ -7,9 +7,9 @@
 -- ما يفعله:
 --   1) طلب الزبونة يمر عبر دالة place_store_order: تتأكد أن الكمية متوفرة، تحجزها
 --      فوراً (تنقص من المتجر في نفس اللحظة)، وتمنع بيع آخر قطعة لزبونتين.
---   2) المتجر يقرأ الكميات عبر get_store_catalog = الكميات المنشورة ناقص الطلبات
---      الجديدة التي لم يمض على حجزها الوقت المحدد (24 ساعة افتراضياً).
---      «رفض» الطلب أو انتهاء وقته يرجع الكمية للمتجر وحده.
+--   2) المتجر يقرأ الكميات عبر get_store_catalog = الكميات المنشورة ناقص كل الطلبات
+--      الجديدة. الطلب يبقى محجوزاً بلا مدة حتى يضغط بهاء «تأكيد» أو «رفض».
+--      «رفض» يرجع الكمية للمتجر فوراً.
 --   3) حد للطلبات: طلبين في الساعة لكل رقم هاتف، و5 لكل جهاز/شبكة (قابل للتعديل).
 --   4) تيليجرام يُرسل من داخل قاعدة البيانات فقط، لأكثر من محادثة أو قروب.
 --      الزائر لا يستطيع إرسال أي رسالة. المنظومة ترسل فقط والمدير مسجّل دخول.
@@ -39,7 +39,6 @@ revoke all on all tables in schema private from public, anon, authenticated;
 -- ---------------------------------------------------------------- إعدادات طلبات المتجر
 create table if not exists public.store_settings (
   id int primary key default 1 check (id = 1),
-  hold_hours numeric not null default 24,
   max_per_phone_hour int not null default 2,
   max_per_ip_hour int not null default 5
 );
@@ -115,7 +114,7 @@ revoke all on function public.admin_telegram(text) from public, anon;
 grant execute on function public.admin_telegram(text) to authenticated;
 
 -- ---------------------------------------------------------------- الحجز
--- كميات الطلبات الجديدة التي لم ينته وقت حجزها، بصيغة {"catId|لون": كمية} و{"catId": مجموع}
+-- كميات كل الطلبات الجديدة (محجوزة بلا مدة حتى التأكيد أو الرفض)، بصيغة {"catId|لون": كمية} و{"catId": مجموع}
 create or replace function private.open_reservations()
 returns jsonb
 language sql
@@ -127,10 +126,8 @@ as $$
     select it ->> 'catId' as cat_id, coalesce(it ->> 'color', '') as color,
            coalesce((it ->> 'qty')::numeric, 0) as qty
       from customer_orders o
-      cross join store_settings s
       cross join lateral jsonb_array_elements(coalesce(o.order_data::jsonb -> 'items', '[]'::jsonb)) it
-     where s.id = 1 and o.status = 'new'
-       and o.created_at > now() - s.hold_hours * interval '1 hour'
+     where o.status = 'new'
   )
   select jsonb_build_object(
     'byColor', coalesce((select jsonb_object_agg(k, q) from (select cat_id || '|' || color k, sum(qty) q from lines group by 1) a), '{}'::jsonb),
@@ -326,7 +323,7 @@ begin
     || case when coalesce(p_order ->> 'otherCityName', '') <> '' then ' — ' || private.h(left(p_order ->> 'otherCityName', 80)) else '' end
     || E'\n📞 ' || private.h(v_phone) || E'\n' || v_lines
     || '💰 الإجمالي: ' || trim(to_char(v_total, 'FM999999990.##')) || E' د.ل\n'
-    || '⏳ الكمية محجوزة ' || trim(to_char(v_set.hold_hours, 'FM9990.##')) || ' ساعة — افتح «فواتير مبدئية من المتجر» للتأكيد أو الرفض'
+    || '🔒 الكمية محجوزة لين تأكد أو ترفض — افتح «فواتير مبدئية من المتجر»'
   );
 
   return jsonb_build_object('id', v_id, 'total', v_total);
