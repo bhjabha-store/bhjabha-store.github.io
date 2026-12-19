@@ -265,9 +265,82 @@ async function init(){
     renderCatalog();
     setupWhatsApp();
     updateCartBar();
+    setupLiveCatalog();
   }catch(e){
     document.getElementById("mainContainer").innerHTML = `<div class="section"><div class="section-title">⚠ تعذّر تحميل المنتجات</div><div class="section-hint">${esc(e && e.message ? e.message : String(e))}</div></div>`;
   }
+}
+
+/* ==================== تحديث الكميات لحظياً ====================
+   كان المتجر يقرأ الكميات مرة واحدة عند فتح الصفحة، فمن كانت الصفحة مفتوحة عندها تبقى ترى لوناً محجوزاً كأنه متوفر.
+   الآن: يستقبل أي تحديث من المنظومة فوراً، ويعيد القراءة عند الرجوع للصفحة وكل 45 ثانية احتياطاً. */
+let _catalogJson = null;
+function applyCatalog(newData){
+  const json = JSON.stringify(newData||[]);
+  if(json===_catalogJson) return;
+  _catalogJson = json;
+  // حفظ اختيارات الزبونة (اللون والكمية) قبل إعادة العرض
+  const picks = {};
+  catalog.forEach(i=>{
+    const c = document.getElementById("color_"+i.id), q = document.getElementById("qty_"+i.id);
+    picks[i.id] = {color: c ? c.value : "", qty: q ? q.value : ""};
+  });
+  catalog = newData || [];
+  renderCatalog();
+  catalog.forEach(i=>{
+    const p = picks[i.id]; if(!p) return;
+    const c = document.getElementById("color_"+i.id), q = document.getElementById("qty_"+i.id);
+    if(c && p.color && i.colors && i.colors[p.color]>0){ c.value = p.color; onColorPicked(i.id, p.color); }
+    if(q && p.qty) q.value = p.qty;
+  });
+  reconcileCartWithCatalog(true);
+}
+/* إذا نقصت كمية لون في السلة (انحجز في المنظومة) تُعدّل السلة وتُنبَّه الزبونة. يرجع true إذا تغيّرت السلة */
+function reconcileCartWithCatalog(notify){
+  const msgs = [];
+  const used = {};
+  cart = cart.filter(line=>{
+    const item = catalog.find(i=>i.id===line.catId);
+    let avail = 0;
+    if(item){
+      avail = line.color ? ((item.colors && item.colors[line.color])||0) : (Number(item.stock)||0);
+      avail = Math.min(avail, itemTotalStock(item) - (used[line.catId]||0));
+    }
+    avail = Math.max(0, Math.floor(avail));
+    const label = line.catName + (line.color ? " — " + line.color : "");
+    if(avail<=0){ msgs.push(`«${label}» لم يعد متوفراً وأُزيل من السلة`); return false; }
+    if(line.qty>avail){ msgs.push(`«${label}» المتوفر الآن ${avail} فقط، عُدّلت الكمية`); line.qty = avail; }
+    line.maxQty = avail;
+    used[line.catId] = (used[line.catId]||0) + line.qty;
+    return true;
+  });
+  if(msgs.length){
+    updateCartBar();
+    if(document.getElementById("cartModal").classList.contains("open")) openCartModal();
+    if(notify) alert("تحديث على السلة:\n" + msgs.join("\n"));
+  }
+  return msgs.length>0;
+}
+async function refreshCatalog(){
+  if(!supabaseClient) return;
+  try{
+    const { data, error } = await supabaseClient.from("public_catalog").select("data").eq("id","main").maybeSingle();
+    if(error) throw error;
+    applyCatalog((data && data.data) ? data.data : []);
+  }catch(e){ console.error("Catalog refresh failed", e); }
+}
+function setupLiveCatalog(){
+  _catalogJson = JSON.stringify(catalog);
+  try{
+    supabaseClient.channel("public_catalog_live")
+      .on("postgres_changes", { event:"*", schema:"public", table:"public_catalog", filter:"id=eq.main" }, payload=>{
+        if(payload.new && payload.new.data) applyCatalog(payload.new.data); else refreshCatalog();
+      })
+      .subscribe();
+  }catch(e){ console.error("Catalog realtime subscribe failed", e); }
+  document.addEventListener("visibilitychange", ()=>{ if(document.visibilityState==="visible") refreshCatalog(); });
+  window.addEventListener("focus", refreshCatalog);
+  setInterval(()=>{ if(document.visibilityState==="visible") refreshCatalog(); }, 45000);
 }
 
 function setupWhatsApp(){
@@ -521,6 +594,9 @@ async function submitOrder(){
   const phone2 = document.getElementById("ck_phone2").value.trim();
   const notes = document.getElementById("ck_notes").value.trim();
   if(!phone1 || !city){ alert("يرجى تعبئة رقم الهاتف والعنوان على الأقل"); return; }
+  // آخر فحص للكميات قبل الإرسال حتى لا يُطلب لون انحجز للتو
+  await refreshCatalog();
+  if(reconcileCartWithCatalog(false)){ alert("تغيّرت الكميات المتوفرة وعُدّلت السلة، راجعيها ثم أكّدي الطلب."); return; }
 
   const orderData = {
     phone1, phone2, cityGroup, otherCityName,

@@ -625,6 +625,7 @@ function setupRealtimeSync(){
         applyingRemoteUpdate = true;
         state = payload.new.data;
         lastKnownUpdatedAt = payload.new.updated_at;
+        _stateLoadedFromCloud = true;
         render();
         applyingRemoteUpdate = false;
       })
@@ -783,6 +784,7 @@ async function finishLoadState(){
     if(res && res.value){ state = JSON.parse(res.value); }
     else { state = defaultState(); }
   }catch(e){ state = defaultState(); }
+  _stateLoadedFromCloud = storageMode==="cloud";
   if(!state.settings) state.settings = {currency:"د.ل"};
   if(!state.inventoryCheck) state.inventoryCheck = {};
   if(!state.accounts) state.accounts = defaultState().accounts;
@@ -1103,7 +1105,7 @@ async function finishLoadState(){
   if(!state.settings.viewerPassword){ state.settings.viewerPassword = ""; }
   if(state.settings.lastBackupDate===undefined){ state.settings.lastBackupDate = null; }
   saveState();
-  if(supabaseClient) { setupRealtimeSync(); setupOnlineOrdersRealtime(); setupCourierReturnsRealtime(); setupCourierSettlementsRealtime(); syncCourierSettlements(true); catchUpCourierReturns(); autoBackupIfDue(); }
+  if(supabaseClient) { scheduleCatalogSync(1500); /* تعويض أي تحديث فات المتجر وقت ما كانت المنظومة مقفولة */ setupRealtimeSync(); setupOnlineOrdersRealtime(); setupCourierReturnsRealtime(); setupCourierSettlementsRealtime(); syncCourierSettlements(true); catchUpCourierReturns(); autoBackupIfDue(); }
   tryRestoreSession();
 }
 function tryRestoreSession(){
@@ -1227,29 +1229,51 @@ async function flushSaveState(){
 /* تحديث المتجر تلقائياً بعد أي حفظ (بيع، فاتورة، تسوية، شراء...) إذا تغيّرت كميات أو بيانات الأصناف المعروضة */
 let _lastPublishedCatalogJson = null;
 let _catalogSyncTimer = null;
-function scheduleCatalogSync(){
+let _catalogSyncRunning = false, _catalogSyncAgain = false, _catalogSyncFails = 0;
+let catalogSyncError = false;
+let _stateLoadedFromCloud = false; // لا يُنشر للمتجر من نسخة محلية قد تكون قديمة إذا تعذّر تحميل السحابة عند الفتح
+/* كان التحديث ينتظر ثانيتين ونص بعد الحفظ، فإذا قُفلت الصفحة أو انتقل المستخدم للمتجر قبلها لا يُرسل للمتجر أبداً،
+   وإذا فشل الإرسال لا يظهر أي تنبيه. الآن: يُرسل فوراً، ويعيد المحاولة عند الفشل، ويظهر تنبيه في شريط الحفظ. */
+function scheduleCatalogSync(delay){
   if(!supabaseClient || currentRole==="viewer") return;
   clearTimeout(_catalogSyncTimer);
-  _catalogSyncTimer = setTimeout(async ()=>{
-    try{
-      _catTotalsCache = {};
-      const json = JSON.stringify(buildPublicCatalogData());
-      if(json===_lastPublishedCatalogJson || json==="[]") return;
-      await publishOnlineCatalog(true);
-    }catch(e){ console.error("Catalog auto-sync failed", e); }
-  }, 2500);
+  _catalogSyncTimer = setTimeout(runCatalogSync, delay===undefined ? 150 : delay);
+}
+async function runCatalogSync(){
+  if(!supabaseClient || currentRole==="viewer" || !_stateLoadedFromCloud) return;
+  if(_catalogSyncRunning){ _catalogSyncAgain = true; return; }
+  _catalogSyncRunning = true;
+  try{
+    _catTotalsCache = {};
+    const json = JSON.stringify(buildPublicCatalogData());
+    if(json!==_lastPublishedCatalogJson && json!=="[]"){
+      const ok = await publishOnlineCatalog(true);
+      if(ok){ _catalogSyncFails = 0; catalogSyncError = false; }
+      else {
+        _catalogSyncFails++; catalogSyncError = true;
+        setTimeout(()=>scheduleCatalogSync(0), Math.min(30000, 3000*_catalogSyncFails));
+      }
+      updateSaveIndicator();
+    }
+  }catch(e){ console.error("Catalog auto-sync failed", e); }
+  finally{
+    _catalogSyncRunning = false;
+    if(_catalogSyncAgain){ _catalogSyncAgain = false; scheduleCatalogSync(0); }
+  }
 }
 async function saveState(){
   _savePending = true;
   try{ localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }catch(e){}
   clearTimeout(_saveTimer);
   _saveTimer = setTimeout(flushSaveState, 400);
+  scheduleCatalogSync(); // تحديث المتجر لا ينتظر حفظ السحابة
 }
 window.addEventListener("pagehide", ()=>{ flushSaveState(); });
 document.addEventListener("visibilitychange", ()=>{ if(document.visibilityState==="hidden") flushSaveState(); });
 function updateSaveIndicator(){
   const el = document.getElementById("saveIndicator");
   if(!el) return;
+  if(catalogSyncError && supabaseClient){ el.innerHTML = `⚠ لم تتحدّث كميات المتجر الإلكتروني بعد — جارٍ إعادة المحاولة (تأكد من الإنترنت)`; el.style.color = "var(--danger)"; return; }
   if(storageMode==="cloud"){ el.innerHTML = `<span class="dot"></span> ☁ متصل بقاعدة البيانات السحابية — محفوظ لحظياً`; el.style.color = ""; }
   else if(storageMode==="cloud-error"){ el.innerHTML = `⚠ تعذّر الوصول لقاعدة البيانات السحابية — يُحفظ محلياً مؤقتاً`; el.style.color = "var(--danger)"; }
   else if(storageMode==="claude"){ el.innerHTML = `<span class="dot"></span> يُحفظ تلقائياً`; el.style.color = ""; }
@@ -5069,6 +5093,15 @@ function bestSellerCatIds(){
   (state.pendingInvoices||[]).forEach(inv=>{ if(inv.status==="resolved" && (inv.resolvedDate||inv.date||"")>=since) (inv.items||[]).forEach(it=>add(it.catId, it.soldQty)); });
   return new Set(Object.keys(sold).filter(id=>sold[id]>=3).sort((a,b)=>sold[b]-sold[a]).slice(0,6));
 }
+/* حجز المتجر: الفاتورة «بها نواقص» لا تحجز شيئاً داخل المنظومة، لكن ألوانها يجب ألا تُعرض للزبائن على أنها متوفرة */
+function shortageReservedQty(catId, color){
+  let sum = 0;
+  state.pendingInvoices.forEach(inv=>{
+    if(inv.status!=="shortage") return;
+    inv.items.forEach(it=>{ if(it.catId===catId && (color===undefined || it.color===color)) sum += Number(it.qty)||0; });
+  });
+  return sum;
+}
 function buildPublicCatalogData(){
   const best = bestSellerCatIds();
   const newSince = daysAgoStr(14);
@@ -5078,11 +5111,11 @@ function buildPublicCatalogData(){
     if(c.colors){
       colors = {};
       sortColorsCanonical(Object.keys(c.colors)).forEach(name=>{
-        const q = effectiveColorQty(c, name);
+        const q = effectiveColorQty(c, name) - shortageReservedQty(c.id, name);
         if(q>0) colors[name] = q;
       });
     }
-    const stock = catTotals(c).stock;
+    const stock = catTotals(c).stock - shortageReservedQty(c.id);
     // الحماية من عدم التطابق: المخزون الكلي هو المرجع. إن كان صفراً يظهر الصنف «نفدت الكمية» حتى لو بقيت كميات في الألوان،
     // وإن كان مجموع الألوان أكبر منه يُرسل الحد الأقصى (maxQty) فلا يُطلب أكثر من الموجود فعلاً.
     let maxQty = null;
@@ -5116,9 +5149,13 @@ async function publishOnlineCatalog(silent){
     if(error) throw error;
     onlineStoreLastPublished = nowIso;
     _lastPublishedCatalogJson = JSON.stringify(data);
+    if(catalogSyncError){ catalogSyncError = false; _catalogSyncFails = 0; updateSaveIndicator(); }
     if(!silent){ alert(`تم نشر ${data.length} صنف في المتجر الإلكتروني بنجاح ✅`); render(); }
+    return true;
   }catch(e){
+    console.error("publishOnlineCatalog failed", e);
     if(!silent) alert("تعذّر النشر: " + (e && e.message ? e.message : e) + "\n\nتأكد من إنشاء جدول public_catalog كما في التعليمات.");
+    return false;
   }
 }
 async function autoRepublishIfNeeded(catIds){
