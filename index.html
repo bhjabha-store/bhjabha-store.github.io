@@ -189,6 +189,20 @@ html, body{height:100%;}
 // ============ SUPABASE CONFIGURATION ============
 const SUPABASE_URL = "https://wgodzednsugquxfnhqiw.supabase.co";
 const SUPABASE_ANON_KEY = "sb_publishable_Ae_4_ZfZDnwtgGWuJ17B3g_a_CP34UZ";
+function isMissingDbFunction(error){
+  return !!error && (error.code==="PGRST202" || error.code==="42883" || /could not find the function|does not exist/i.test(error.message||""));
+}
+/* الكميات تُقرأ من get_store_catalog = المنشور من المنظومة ناقص الطلبات المحجوزة من المتجر.
+   إذا لم يُشغَّل ملف store-orders.sql بعد، نقرأ الجدول مباشرة كما كان. */
+async function fetchStoreCatalog(){
+  const r = await supabaseClient.rpc("get_store_catalog");
+  if(!r.error) return Array.isArray(r.data) ? r.data : [];
+  if(!isMissingDbFunction(r.error)) throw r.error;
+  const { data, error } = await supabaseClient.from("public_catalog").select("data").eq("id","main").maybeSingle();
+  if(error) throw error;
+  return (data && data.data) ? data.data : [];
+}
+// يُستخدم فقط قبل تشغيل store-orders.sql (بعدها الإشعار يُرسل من قاعدة البيانات نفسها)
 async function sendAdminTelegramNotification(message){
   try{
     const functionUrl = SUPABASE_URL.replace(/\/$/, "") + "/functions/v1/telegram-notify";
@@ -259,9 +273,7 @@ async function init(){
   }
   try{
     supabaseClient = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-    const { data, error } = await supabaseClient.from("public_catalog").select("data").eq("id","main").maybeSingle();
-    if(error) throw error;
-    catalog = (data && data.data) ? data.data : [];
+    catalog = await fetchStoreCatalog();
     renderCatalog();
     setupWhatsApp();
     updateCartBar();
@@ -286,6 +298,7 @@ function applyCatalog(newData){
     picks[i.id] = {color: c ? c.value : "", qty: q ? q.value : ""};
   });
   catalog = newData || [];
+  if(document.querySelector("#mainContainer .confirm-box")){ reconcileCartWithCatalog(false); return; } // لا نغطي رسالة «تم إرسال طلبك»
   renderCatalog();
   catalog.forEach(i=>{
     const p = picks[i.id]; if(!p) return;
@@ -324,17 +337,15 @@ function reconcileCartWithCatalog(notify){
 async function refreshCatalog(){
   if(!supabaseClient) return;
   try{
-    const { data, error } = await supabaseClient.from("public_catalog").select("data").eq("id","main").maybeSingle();
-    if(error) throw error;
-    applyCatalog((data && data.data) ? data.data : []);
+    applyCatalog(await fetchStoreCatalog());
   }catch(e){ console.error("Catalog refresh failed", e); }
 }
 function setupLiveCatalog(){
   _catalogJson = JSON.stringify(catalog);
   try{
     supabaseClient.channel("public_catalog_live")
-      .on("postgres_changes", { event:"*", schema:"public", table:"public_catalog", filter:"id=eq.main" }, payload=>{
-        if(payload.new && payload.new.data) applyCatalog(payload.new.data); else refreshCatalog();
+      .on("postgres_changes", { event:"*", schema:"public", table:"public_catalog", filter:"id=eq.main" }, ()=>{
+        refreshCatalog(); // نعيد القراءة عبر get_store_catalog حتى تُخصم الطلبات المحجوزة
       })
       .subscribe();
   }catch(e){ console.error("Catalog realtime subscribe failed", e); }
@@ -565,7 +576,7 @@ function openCartModal(){
     <div class="field"><label>المنطقة</label><input type="text" id="ck_zone" value="${esc(ckZone)}" onchange="ckZone=this.value" placeholder="اسم المنطقة/الحي"></div>
     <div class="field"><label>العنوان</label><input type="text" id="ck_city" value="${esc(ckCity)}" onchange="ckCity=this.value" placeholder="عنوانك بالتفصيل"></div>
     <div class="field"><label>ملاحظات (اختياري)</label><textarea id="ck_notes" rows="2" onchange="ckNotes=this.value">${esc(ckNotes)}</textarea></div>
-    <button class="btn" style="background:var(--wine);color:#fff;width:100%;font-size:14px;padding:12px;" onclick="submitOrder()">✅ تأكيد الطلب</button>
+    <button class="btn" style="background:var(--wine);color:#fff;width:100%;font-size:14px;padding:12px;" id="ck_submit" onclick="submitOrder()">✅ تأكيد الطلب</button>
     <button class="btn" style="background:transparent;color:var(--muted);width:100%;margin-top:6px;" onclick="closeCartModal()">إغلاق</button>
   `;
   showModal("cartModal");
@@ -605,17 +616,32 @@ async function submitOrder(){
     city, notes,
     items: cart.map(c=>({catId:c.catId, color:c.color, price:c.price, qty:c.qty}))
   };
+  const submitBtn = document.getElementById("ck_submit");
+  if(submitBtn){ submitBtn.disabled = true; submitBtn.textContent = "⏳ جاري الإرسال..."; }
   try{
-    const id = "ord_" + Date.now() + Math.random().toString(36).slice(2,8);
-    const { error } = await supabaseClient.from("customer_orders").insert({ id, order_data: orderData, status: "new" });
-    if(error) throw error;
+    /* الطلب يمر عبر قاعدة البيانات: تتأكد أن الكمية متوفرة وتحجزها فوراً، فتختفي من المتجر لحظة التأكيد،
+       ولا يمكن لزبونتين أخذ آخر قطعة. الإشعار لتيليجرام يُرسل من قاعدة البيانات أيضاً. */
+    let id;
     const totalValue = cart.reduce((s,c)=>s+c.qty*c.price,0);
-    sendAdminTelegramNotification(
-      `🛍 <b>طلب جديد من المتجر الإلكتروني</b>\n` +
-      `📞 ${phone1}\n` +
-      `💰 الإجمالي: ${fmt(totalValue)} د.ل\n` +
-      `📦 عدد القطع: ${cart.reduce((s,c)=>s+c.qty,0)}`
-    );
+    const r = await supabaseClient.rpc("place_store_order", { p_order: orderData });
+    if(r.error && isMissingDbFunction(r.error)){
+      id = "ord_" + Date.now() + Math.random().toString(36).slice(2,8);
+      const { error } = await supabaseClient.from("customer_orders").insert({ id, order_data: orderData, status: "new" });
+      if(error) throw error;
+      sendAdminTelegramNotification(
+        `🛍 <b>طلب جديد من المتجر الإلكتروني</b>\n` +
+        `📞 ${phone1}\n` +
+        `💰 الإجمالي: ${fmt(totalValue)} د.ل\n` +
+        `📦 عدد القطع: ${cart.reduce((s,c)=>s+c.qty,0)}`
+      );
+    } else if(r.error){
+      if(submitBtn){ submitBtn.disabled = false; submitBtn.textContent = "✅ تأكيد الطلب"; }
+      alert(r.error.message || "تعذّر إرسال الطلب");
+      await refreshCatalog();
+      return;
+    } else {
+      id = r.data && r.data.id;
+    }
     if(typeof fbq !== "undefined"){
       fbq('track', 'Purchase', {
         content_ids: cart.map(c=>c.catId), content_type: 'product',
@@ -637,6 +663,7 @@ async function submitOrder(){
         <button class="btn" style="background:var(--teal);color:#fff;margin-top:16px;" onclick="openTrackModal()">📦 تتبع حالة طلبي</button>
       </div>`;
   }catch(e){
+    if(submitBtn){ submitBtn.disabled = false; submitBtn.textContent = "✅ تأكيد الطلب"; }
     alert("تعذّر إرسال الطلب: " + (e && e.message ? e.message : e));
   }
 }
