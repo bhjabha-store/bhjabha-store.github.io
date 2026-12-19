@@ -1950,7 +1950,7 @@ const NAV = [
   {id:"customers", label:"👥 الزبائن", icon:"👥"},
 ];
 function navBadge(id){
-  if(id!=="pending" && id!=="storeOrders") return "";
+  if(id!=="storeOrders") return ""; // الرقم الأحمر على «فواتير مبدئية من المتجر» فقط
   const n = unseenStoreOrders().length;
   return n ? `<span class="nav-badge" title="طلبات من المتجر لم تُفتح بعد">${n}</span>` : "";
 }
