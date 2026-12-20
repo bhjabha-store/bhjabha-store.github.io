@@ -462,6 +462,22 @@ returns jsonb language sql stable security definer set search_path = public as $
    where ci.id = 'main' and i ->> 'id' = p_id limit 1;
 $$;
 
+-- قناة الطلب واسم الزبونة (من بيانات المنظومة الخاصة، لا تُرسل لبوابة المندوبين)
+create or replace function private.invoice_chat_line(p_id text)
+returns text language sql stable security definer set search_path = public as $$
+  select coalesce((
+    select '💬 ' || case i ->> 'channel'
+                      when 'whatsapp' then 'واتساب' when 'messenger' then 'ماسنجر'
+                      when 'instagram' then 'انستغرام' when 'tiktok' then 'تيك توك'
+                      when 'store' then 'المتجر' when 'direct' then 'مباشر' else 'المحادثة' end
+           || case when coalesce(trim(i ->> 'chatName'), '') <> '' then ': ' || private.h(trim(i ->> 'chatName')) else '' end
+           || E'\n'
+      from app_state a, jsonb_array_elements(coalesce(a.data::jsonb -> 'pendingInvoices', '[]'::jsonb)) i
+     where a.id = 'main' and i ->> 'id' = p_id
+       and (coalesce(i ->> 'channel', '') <> '' or coalesce(trim(i ->> 'chatName'), '') <> '')
+     limit 1), '');
+$$;
+
 -- المدينة والمنطقة والعنوان لكل طلبية في رسائل المندوبين
 create or replace function private.courier_place(p_inv jsonb)
 returns text language sql immutable set search_path = public as $$
@@ -482,6 +498,7 @@ begin
       '🔴 <b>الفاتورة #' || coalesce(v_inv ->> 'number', '-') || E' — عدم استلام الزبون</b>\n'
       || '👤 المندوب: ' || private.h(coalesce(v_inv ->> 'courierName', '-')) || E'\n'
       || private.courier_place(v_inv)
+      || private.invoice_chat_line(new.invoice_id)
       || '📝 السبب: ' || private.h(coalesce(new.delivery_fee_note, '')));
   end if;
   return new;
@@ -512,6 +529,7 @@ begin
     format(v_label, coalesce(v_inv ->> 'number', '-')) || E'\n'
     || '👤 المندوب: ' || private.h(coalesce(v_inv ->> 'courierName', '-')) || E'\n'
     || private.courier_place(v_inv)
+    || private.invoice_chat_line(new.invoice_id)
     || '💰 المبلغ المحصّل: ' || trim(to_char(v_paid, 'FM999999990.##')));
   return new;
 end;
@@ -522,6 +540,7 @@ create trigger courier_settlements_notify after insert on public.courier_settlem
 
 revoke all on function private.courier_invoice(text) from public, anon, authenticated;
 revoke all on function private.courier_place(jsonb) from public, anon, authenticated;
+revoke all on function private.invoice_chat_line(text) from public, anon, authenticated;
 revoke all on function private.notify_courier_return() from public, anon, authenticated;
 revoke all on function private.notify_courier_settlement() from public, anon, authenticated;
 
