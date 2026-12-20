@@ -692,14 +692,6 @@ let invSearchQuery = "";
 function chatChannelOptions(sel){
   return `<option value="">— اختر —</option>` + Object.keys(CHAT_CHANNELS).map(k=>`<option value="${k}" ${sel===k?'selected':''}>${CHAT_CHANNELS[k].icon} ${CHAT_CHANNELS[k].label}</option>`).join("");
 }
-function waNumber(phone){
-  let d = (phone||"").replace(/\D/g,"");
-  if(d.startsWith("00")) d = d.slice(2);
-  if(d.startsWith("0")) d = "218" + d.slice(1);
-  else if(/^9\d{8}$/.test(d)) d = "218" + d;
-  return d.length>=11 ? d : "";
-}
-function chatHandle(name){ return (name||"").trim().replace(/^@+/,"").replace(/\s+/g,""); }
 /* نسخ بدون رسائل منبثقة (الرسالة المنبثقة على الآيفون تمنع فتح الرابط بعدها) */
 function copyTextSilent(text){
   try{ if(navigator.clipboard && navigator.clipboard.writeText){ navigator.clipboard.writeText(text).catch(()=>copyTextLegacy(text)); return; } }catch(e){}
@@ -720,53 +712,20 @@ function showToast(msg){
   document.body.appendChild(t);
   setTimeout(()=>{ if(t.parentNode) t.remove(); }, 4500);
 }
-function openInvoiceChat(id){
+function copyChatName(id){
   const inv = state.pendingInvoices.find(i=>i.id===id);
-  if(!inv) return;
-  const ch = inv.channel, name = (inv.chatName||"").trim();
-  if(ch==="instagram"){
-    if(!chatHandle(name)){ showToast("ما فيه يوزر انستغرام محفوظ في الفاتورة"); return; }
-    window.open("https://ig.me/m/" + encodeURIComponent(chatHandle(name)), "_blank"); return;
-  }
-  if(ch==="tiktok"){
-    if(!chatHandle(name)){ showToast("ما فيه يوزر تيك توك محفوظ في الفاتورة"); return; }
-    window.open("https://www.tiktok.com/@" + encodeURIComponent(chatHandle(name)), "_blank"); return;
-  }
-  if(ch==="whatsapp" || ((ch==="store" || ch==="direct" || !ch) && waNumber(inv.phone1))){
-    const n = waNumber(inv.phone1) || waNumber(inv.phone2);
-    if(!n){ showToast("رقم الهاتف في الفاتورة غير صالح لفتح واتساب"); return; }
-    window.open("https://wa.me/" + n, "_blank"); return;
-  }
-  // ماسنجر (أو بدون قناة ولا رقم): ننسخ الاسم ونفتح Business Suite فوراً، وبهاء يلصقه في البحث
-  if(name) copyTextSilent(name);
-  window.open("https://business.facebook.com/latest/inbox/all", "_blank");
-  showToast(name ? `📋 تم نسخ «${name}» — الصقه في بحث صندوق الرسائل` : "ما فيه اسم محفوظ للزبونة في الفاتورة");
-}
-function invoiceConfirmText(inv){
-  const lines = inv.items.map(it=>`• ${itemFullLabel(it)}${it.color?" — "+it.color:""} × ${fmtNum(it.qty)}`).join("\n");
-  const loc = invoiceLocationLabels(inv);
-  const delivery = Number(inv.deliveryPrice)||0;
-  return `مرحباً 🌸 تم تسجيل طلبك في بحجابها\n` +
-    `🧾 رقم الطلب: ${cityGroupLabel(inv.cityGroup)} #${inv.number}\n` +
-    `${lines}\n` +
-    `💰 الإجمالي: ${fmtNum(inv.totalAmount)} د.ل${delivery?` + التوصيل ${fmtNum(delivery)} د.ل`:""}\n` +
-    `📍 ${[loc.city, loc.zone, loc.address].filter(x=>x && x!=="-").join(" — ")}\n` +
-    `شكراً لك 💕`;
-}
-function copyInvoiceConfirm(id){
-  const inv = state.pendingInvoices.find(i=>i.id===id);
-  if(!inv) return;
-  copyTextSilent(invoiceConfirmText(inv));
-  showToast("📋 تم نسخ رسالة التأكيد — الصقها للزبونة في المحادثة");
+  const name = inv ? (inv.chatName||"").trim() : "";
+  if(!name){ showToast("ما فيه اسم محفوظ للزبونة في الفاتورة"); return; }
+  copyTextSilent(name);
+  showToast(`📋 تم نسخ «${name}»`);
 }
 function chatCellHtml(inv){
   const c = CHAT_CHANNELS[inv.channel];
-  if(!c && !inv.chatName && !waNumber(inv.phone1)) return "";
+  if(!c && !inv.chatName) return "";
   const label = c ? `${c.icon} ${c.label}` : "💬";
   return `<div style="margin-top:4px;display:flex;gap:4px;align-items:center;flex-wrap:wrap;font-size:11.5px;">
     <span title="قناة الطلب واسم الزبونة">${label}${inv.chatName?" — <b>"+esc(inv.chatName)+"</b>":""}</span>
-    <button class="btn ghost viewer-safe" style="padding:2px 8px;min-height:0;font-size:11.5px;" onclick="openInvoiceChat('${inv.id}')">💬 فتح المحادثة</button>
-    <button class="btn ghost viewer-safe" style="padding:2px 8px;min-height:0;font-size:11.5px;" onclick="copyInvoiceConfirm('${inv.id}')">📋 رسالة التأكيد</button>
+    ${inv.chatName?`<button class="btn ghost viewer-safe" style="padding:2px 8px;min-height:0;font-size:11.5px;" onclick="copyChatName('${inv.id}')">📋 نسخ اسم الزبونة</button>`:""}
   </div>`;
 }
 function invMatchesSearch(inv){
@@ -4392,6 +4351,10 @@ function renderPendingPage(){
       <div class="section-hint">تُخصم الكمية من المخزون المتاح فور حفظ هذه الفاتورة (تصبح "محجوزة" مع المندوب) — وإذا رجع جزء أو كل الفاتورة عند التسوية، تعود الكمية المرتجعة تلقائياً إلى المخزون</div>
       ${editBanner}
       <div class="form-row">
+        <div class="field"><label>قناة الطلب (وين كلمتك الزبونة)</label><select id="pd_channel" onchange="pdDraftChannel=this.value">${chatChannelOptions(pdDraftChannel)}</select></div>
+        <div class="field"><label>اسم الزبونة في المحادثة أو اليوزر</label><input type="text" id="pd_chatName" value="${esc(pdDraftChatName)}" onchange="pdDraftChatName=this.value" placeholder="مثلاً Sara Ali أو @sara.ly"></div>
+      </div>
+      <div class="form-row">
         <div class="field"><label>التاريخ</label><input type="date" id="pd_date" value="${pdDraftDate || todayStr()}" onchange="pdDraftDate=this.value"></div>
         <div class="field"><label>رقم الهاتف 1</label><input type="text" id="pd_phone1" value="${esc(pdDraftPhone1)}" onchange="pdDraftPhone1=this.value" placeholder="رقم العميل الأول"></div>
         <div class="field"><label>رقم الهاتف 2</label><input type="text" id="pd_phone2" value="${esc(pdDraftPhone2)}" onchange="pdDraftPhone2=this.value" placeholder="رقم إضافي (اختياري)"></div>
@@ -4419,10 +4382,6 @@ function renderPendingPage(){
         <div class="field"><label>المنطقة</label><input type="text" id="pd_otherZone" value="${esc(pdDraftOtherZone)}" onchange="pdDraftOtherZone=this.value" placeholder="اسم المنطقة/الحي"></div>` : ""}
         <div class="field"><label>العنوان</label><input type="text" id="pd_city" value="${esc(pdDraftCity)}" onchange="pdDraftCity=this.value" placeholder="عنوان العميل (اختياري)"></div>
         <div class="field"><label>ملاحظات</label><input type="text" id="pd_notes" value="${esc(pdDraftNotes)}" onchange="pdDraftNotes=this.value" placeholder="اختياري"></div>
-      </div>
-      <div class="form-row">
-        <div class="field"><label>قناة الطلب (وين كلمتك الزبونة)</label><select id="pd_channel" onchange="pdDraftChannel=this.value">${chatChannelOptions(pdDraftChannel)}</select></div>
-        <div class="field"><label>اسم الزبونة في المحادثة أو اليوزر</label><input type="text" id="pd_chatName" value="${esc(pdDraftChatName)}" onchange="pdDraftChatName=this.value" placeholder="مثلاً Sara Ali أو @sara.ly"></div>
       </div>
 
       <div class="draft-box">
