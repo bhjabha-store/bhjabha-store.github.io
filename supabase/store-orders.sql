@@ -462,6 +462,16 @@ returns jsonb language sql stable security definer set search_path = public as $
    where ci.id = 'main' and i ->> 'id' = p_id limit 1;
 $$;
 
+-- المدينة والمنطقة والعنوان لكل طلبية في رسائل المندوبين
+create or replace function private.courier_place(p_inv jsonb)
+returns text language sql immutable set search_path = public as $$
+  select '🏙 المدينة: ' || private.h(case when p_inv ->> 'cityGroup' = 'tripoli' then 'طرابلس'
+                                         else coalesce(nullif(trim(p_inv ->> 'otherCityName'), ''), '-') end) || E'\n'
+      || '📍 المنطقة: ' || private.h(coalesce(nullif(trim(case when p_inv ->> 'cityGroup' = 'tripoli' then p_inv ->> 'zone'
+                                                                else p_inv ->> 'otherZone' end), ''), '-')) || E'\n'
+      || '🏠 العنوان: ' || private.h(coalesce(nullif(trim(p_inv ->> 'city'), ''), '-')) || E'\n';
+$$;
+
 create or replace function private.notify_courier_return()
 returns trigger language plpgsql security definer set search_path = public as $$
 declare v_inv jsonb;
@@ -471,6 +481,7 @@ begin
     perform private.notify_telegram(
       '🔴 <b>الفاتورة #' || coalesce(v_inv ->> 'number', '-') || E' — عدم استلام الزبون</b>\n'
       || '👤 المندوب: ' || private.h(coalesce(v_inv ->> 'courierName', '-')) || E'\n'
+      || private.courier_place(v_inv)
       || '📝 السبب: ' || private.h(coalesce(new.delivery_fee_note, '')));
   end if;
   return new;
@@ -500,6 +511,7 @@ begin
   perform private.notify_telegram(
     format(v_label, coalesce(v_inv ->> 'number', '-')) || E'\n'
     || '👤 المندوب: ' || private.h(coalesce(v_inv ->> 'courierName', '-')) || E'\n'
+    || private.courier_place(v_inv)
     || '💰 المبلغ المحصّل: ' || trim(to_char(v_paid, 'FM999999990.##')));
   return new;
 end;
@@ -507,6 +519,11 @@ $$;
 drop trigger if exists courier_settlements_notify on public.courier_settlements;
 create trigger courier_settlements_notify after insert on public.courier_settlements
   for each row execute function private.notify_courier_settlement();
+
+revoke all on function private.courier_invoice(text) from public, anon, authenticated;
+revoke all on function private.courier_place(jsonb) from public, anon, authenticated;
+revoke all on function private.notify_courier_return() from public, anon, authenticated;
+revoke all on function private.notify_courier_settlement() from public, anon, authenticated;
 
 revoke all on all functions in schema private from public, anon, authenticated;
 

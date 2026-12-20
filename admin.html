@@ -1264,6 +1264,7 @@ async function flushSaveState(){
   clearTimeout(_saveTimer); _saveTimer = null;
   if(!_savePending) return;
   _savePending = false;
+  try{ _catTotalsCache = {}; state.reportSnapshot = dailyReportData(); }catch(e){ console.error("report snapshot failed", e); }
   const ok = await storageSet(STORAGE_KEY, JSON.stringify(state));
   lastSaveOk = ok;
   updateSaveIndicator();
@@ -2974,24 +2975,49 @@ async function sendPurchaseListToTelegram(){
   await sendAdminTelegramNotification(purchaseListText(rows, limit));
   alert("تم إرسال قائمة الشراء إلى تيليجرام ✅");
 }
-function dailyReportText(){
+/* أرقام تقرير اليوم. تُحفظ مع كل حفظ داخل البيانات (state.reportSnapshot) فتقرأها قاعدة البيانات
+   وترسل التقرير تلقائياً الساعة 23:59 حتى والمنظومة مقفولة (supabase/daily-report.sql). */
+function invoicePlaceTelegram(inv){
+  const city = inv.cityGroup==="tripoli" ? "طرابلس" : (inv.otherCityName||"-");
+  const zone = (inv.cityGroup==="tripoli" ? inv.zone : inv.otherZone) || "-";
+  return `🏙 المدينة: ${esc(city)}\n📍 المنطقة: ${esc(zone)}\n🏠 العنوان: ${esc(inv.city||"-")}\n`;
+}
+function dailyReportData(){
   const today = todayStr();
   let sold = 0, soldQty = 0;
   state.salesInvoices.forEach(inv=>{ if(inv.date===today) inv.items.forEach(it=>{ sold += (Number(it.price)||0)*(Number(it.qty)||0); soldQty += Number(it.qty)||0; }); });
   state.pendingInvoices.forEach(inv=>{
-    if(inv.status==="pending") return;
+    if(inv.status==="pending" || inv.status==="shortage") return;
     if((inv.resolvedDate||inv.date)!==today) return;
     inv.items.forEach(it=>{ const q = it.soldQty||0; sold += (Number(it.price)||0)*q; soldQty += q; });
   });
   const live = state.pendingInvoices.filter(i=>i.status==="pending"||i.status==="shortage");
   const cnt = st=>live.filter(i=>i.deliveryStage===st).length;
-  const newToday = state.pendingInvoices.filter(i=>i.date===today).length;
-  return `📊 تقرير يوم ${today}\n\n` +
-    `💰 مبيعات اليوم المسوّاة: ${fmtNum(sold)} د.ل (${fmtNum(soldQty)} قطعة)\n` +
-    `🆕 فواتير جديدة اليوم: ${fmtNum(newToday)}\n` +
-    `⏳ مبدئية: ${fmtNum(cnt("pending"))}\n🚚 قيد التسليم: ${fmtNum(cnt("in_delivery"))}\n📦 مسلّمة بانتظار التسوية: ${fmtNum(cnt("delivered"))}\n\n` +
-    `🏦 كاش: ${fmtNum(accountBalance('cash'))} | بطاقة: ${fmtNum(accountBalance('card'))} | حوالات: ${fmtNum(accountBalance('transfers'))}\n` +
-    `⚠ نواقص (0 أو 1): ${fmtNum(shortageRows().length)}`;
+  const day = periodSeriesData("day")[today] || {profit:0, delivery:0, expenses:0};
+  const r2 = n=>Math.round((Number(n)||0)*100)/100;
+  return {
+    date: today, at: new Date().toISOString(),
+    sold: r2(sold), soldQty: r2(soldQty),
+    newToday: state.pendingInvoices.filter(i=>i.date===today).length,
+    pending: cnt("pending"), inDelivery: cnt("in_delivery"), delivered: cnt("delivered"),
+    profit: r2(day.profit), delivery: r2(day.delivery), expenses: r2(day.expenses),
+    net: r2(day.profit + day.delivery - day.expenses), // نفس تعريف لوحة المؤشرات: ربح + توصيل − مصروفات
+    cash: r2(accountBalance('cash')), card: r2(accountBalance('card')), transfers: r2(accountBalance('transfers')),
+    shortages: shortageRows().length
+  };
+}
+function dailyReportText(){
+  const d = dailyReportData();
+  return `📊 تقرير يوم ${d.date}\n\n` +
+    `💰 مبيعات اليوم المسوّاة: ${fmtNum(d.sold)} د.ل (${fmtNum(d.soldQty)} قطعة)\n` +
+    `📈 أرباح المبيعات: ${fmtNum(d.profit)} د.ل\n` +
+    `🛵 التوصيل: ${fmtNum(d.delivery)} د.ل\n` +
+    `🧾 المصروفات: ${fmtNum(d.expenses)} د.ل\n` +
+    `✅ الصافي (ربح + توصيل − مصروفات): ${fmtNum(d.net)} د.ل\n\n` +
+    `🆕 فواتير جديدة اليوم: ${fmtNum(d.newToday)}\n` +
+    `⏳ مبدئية: ${fmtNum(d.pending)}\n🚚 قيد التسليم: ${fmtNum(d.inDelivery)}\n📦 مسلّمة بانتظار التسوية: ${fmtNum(d.delivered)}\n\n` +
+    `🏦 كاش: ${fmtNum(d.cash)} | بطاقة: ${fmtNum(d.card)} | حوالات: ${fmtNum(d.transfers)}\n` +
+    `⚠ نواقص (0 أو 1): ${fmtNum(d.shortages)}`;
 }
 async function sendDailyReportToTelegram(){
   if(!telegramReady()) return;
@@ -3641,6 +3667,7 @@ async function confirmAssignCourier(){
   sendAdminTelegramNotification(
     `🚚 <b>الفاتورة #${inv.number} أصبحت قيد التوصيل</b>\n` +
     `👤 ${type==="owner"?"صاحب المتجر بهاء":(type==="rep"?"المندوب: "+courierName:"شركة: "+courierName)}\n` +
+    invoicePlaceTelegram(inv) +
     `📞 ${inv.phone1||"-"}\n` +
     `💰 الإجمالي: ${fmtNum(inv.totalAmount)}`
   );
