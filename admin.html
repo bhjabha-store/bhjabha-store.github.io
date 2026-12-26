@@ -1954,10 +1954,17 @@ function itemAvailableQty(catId, color){
   if(color && cat.colors) return effectiveColorQty(cat, color);
   return catTotals(cat).stock;
 }
-function checkPendingStockAvailability(items){
+function checkPendingStockAvailability(items, ownInv){
   _catTotalsCache = {}; // always use fresh totals for availability checks, even mid-mutation
+  // وقت تعديل فاتورة معلّقة: القطع المحجوزة لها هي نفسها تتحسب متوفرة، مش ناقصة
+  const ownReserved = (it)=>{
+    if(!ownInv || ownInv.status!=="pending") return 0;
+    const cat = state.categories.find(c=>c.id===it.catId);
+    const byColor = !!(it.color && cat && cat.colors);
+    return (ownInv.items||[]).reduce((s,o)=> s + ((o.catId===it.catId && (!byColor || o.color===it.color)) ? (Number(o.qty)||0) : 0), 0);
+  };
   const details = items.map(it=>{
-    const available = itemAvailableQty(it.catId, it.color);
+    const available = itemAvailableQty(it.catId, it.color) + ownReserved(it);
     return Object.assign({}, it, {available, ok: (Number(it.qty)||0) <= available});
   });
   return { ok: details.every(d=>d.ok), details };
@@ -2209,6 +2216,10 @@ function closeSidebar(){
   if(ov) ov.classList.remove("open");
 }
 function clearPendingFormState(){
+  if(editingPendingId && !confirmingStoreOrderId){
+    // خرج من تعديل فاتورة بدون حفظ: نفضّوا النموذج، باش «حفظ» بعدين ما يعملش نسخة جديدة من الفاتورة
+    pdDraftItems = []; pdDraftDate = null; pdDraftCityGroup = "tripoli"; pdDraftPhone1 = ""; pdDraftPhone2 = ""; pdDraftZone = ""; pdDraftDeliveryPrice = ""; pdDraftOtherCityName = ""; pdDraftOtherZone = ""; pdDraftCity = ""; pdDraftNotes = ""; pdDraftChatName = "";
+  }
   assigningInvoiceId = null;
   manualSettleInvoiceId = null;
   resolvingPendingId = null;
@@ -2949,8 +2960,12 @@ async function executeQuantityTransfer(){
   }
   if(!(await showCustomConfirm(`نقل ${fmtNum(qty)} قطعة من "${fromLabel}" إلى "${toLabel}"؟${uncoloredWarn}`))) return;
 
+  // القطع تنتقل بتكلفتها: نحسبوا تكلفتها بمتوسط سعر شراء المصدر قبل أي تغيير
+  _catTotalsCache = {};
+  const xferCost = Math.round(catTotals(fromCat).avgP * qty * 100)/100;
   if(fromCat.colors){ fromCat.colors[fromColor] = Math.max(0, (fromCat.colors[fromColor]||0) - qty); }
   fromCat.base.purchaseQty = (fromCat.base.purchaseQty||0) - qty;
+  fromCat.base.purchaseAmount = Math.round(((Number(fromCat.base.purchaseAmount)||0) - xferCost)*100)/100;
 
   if(toColor){
     // Destination receives a specific color — initialize its color map if this item
@@ -2962,6 +2977,7 @@ async function executeQuantityTransfer(){
     toCat.colors[toColor] = (toCat.colors[toColor]||0) + qty;
   }
   toCat.base.purchaseQty = (toCat.base.purchaseQty||0) + qty;
+  toCat.base.purchaseAmount = Math.round(((Number(toCat.base.purchaseAmount)||0) + xferCost)*100)/100;
 
   _catTotalsCache = {}; // invalidate immediately — catTotals() below must reflect the mutation just made, not a stale cache from the page that was already on screen
 
@@ -2969,7 +2985,7 @@ async function executeQuantityTransfer(){
   const afterFrom = fromCat.colors ? effectiveColorQty(fromCat, fromColor) : catTotals(fromCat).stock;
   const afterTo = toCat.colors && toColor ? effectiveColorQty(toCat, toColor) : catTotals(toCat).stock;
 
-  logActivity(`نقل ${fmtNum(qty)} قطعة من "${fromLabel}" إلى "${toLabel}"`);
+  logActivity(`نقل ${fmtNum(qty)} قطعة من "${fromLabel}" إلى "${toLabel}" بتكلفتها (${fmtNum(xferCost)})`);
   xferFromColor=""; xferToColor="";
   document.getElementById("xfer_qty").value = "";
   await saveState();
@@ -3459,7 +3475,7 @@ function deletePurchaseInvoice(id){
     }
   });
   state.purchaseInvoices = state.purchaseInvoices.filter(i=>i.id!==id);
-  if(inv.number === state.nextPurchaseInvoiceNo - 1){ state.nextPurchaseInvoiceNo = inv.number; }
+  // رقم فاتورة الشراء المحذوفة ما يتعاودش
   logActivity(`حذف فاتورة شراء #${inv.number}`);
   saveState(); render();
 }
@@ -3716,7 +3732,7 @@ async function savePendingInvoice(){
       inv.zone = zone; inv.deliveryPrice = deliveryPrice; inv.otherCityName = otherCityName; inv.otherZone = otherZone;
       inv.items = pdDraftItems.map(it=>Object.assign({}, it, {soldQty:null}));
       inv.totalAmount = pdDraftTotal();
-      const check = checkPendingStockAvailability(inv.items);
+      const check = checkPendingStockAvailability(inv.items, inv);
       inv.status = check.ok ? "pending" : "shortage";
       // السعر الجديد للتوصيل يمشي مع تسوية المندوب لو موجودة، باش التسوية الجاية تاخذه
       if(Math.abs((Number(deliveryPrice)||0) - oldDeliveryPrice) > 0.009 && inv.courierResolution){
@@ -3726,6 +3742,7 @@ async function savePendingInvoice(){
         inv.payments = [];
         inv.cardFeeApplied = false;
         inv.cardFeeAmount = 0;
+        if(inv.resolvedDate) inv.prevResolvedDate = inv.resolvedDate; // نحفظوا تاريخ التسوية الأصلي، باش التسوية الجاية تبقى في نفس الشهر
         inv.resolvedDate = null;
         inv.returnedNote = "";
         // الفاتورة رجعت «معلقة» ومبيعاتها طلعت من الحسابات، فقيمة توصيلها تطلع معاها وترجع تنضاف بالقيمة الصحيحة وقت التسوية الجديدة
@@ -3783,6 +3800,7 @@ function editPendingInvoice(id){
   editingPendingId = id;
   pdDraftItems = inv.items.map(it=>({catId:it.catId, catName:it.catName, color:it.color, price:it.price, qty:it.qty, total: Math.round((it.price||0)*(it.qty||0)*100)/100}));
   pdDraftDate = inv.date; pdDraftCityGroup = inv.cityGroup; pdDraftPhone1 = inv.phone1||""; pdDraftPhone2 = inv.phone2||"";
+  if(currentView!=="pending") currentView = "pending"; // نموذج التعديل في صفحة «فواتير مبدئية»
   pdDraftZone = inv.zone||""; pdDraftDeliveryPrice = inv.deliveryPrice||""; pdDraftOtherCityName = inv.otherCityName||""; pdDraftOtherZone = inv.otherZone||""; pdDraftCity = inv.city; pdDraftNotes = inv.notes; pdDraftChannel = inv.channel||""; pdDraftChatName = inv.chatName||"";
   render();
 }
@@ -3841,8 +3859,7 @@ async function deletePendingInvoice(id){
       }
     }
     state.pendingInvoices = state.pendingInvoices.filter(i=>i.id!==id);
-    const counterKey = inv.cityGroup==="tripoli" ? "nextPendingInvoiceNoTripoli" : "nextPendingInvoiceNoOther";
-    if(inv.number === state[counterKey] - 1){ state[counterKey] = inv.number; }
+    // رقم الفاتورة المحذوفة ما يتعاودش، باش ما تتلخبطش مع فاتورة جديدة بنفس الرقم
   }
   saveState(); render();
 }
@@ -4127,7 +4144,7 @@ async function finalizePendingInvoice(){
     pending.items = resolveDraftItems.map(it=>({catId:it.catId, catName:it.catName, color:it.color, price:it.price, qty:it.qty, soldQty:0}));
     pending.status = "returned";
     pending.payments = []; pending.cardFeeApplied = false; pending.cardFeeAmount = 0;
-    pending.resolvedDate = todayStr();
+    pending.resolvedDate = pending.resolvedDate || pending.prevResolvedDate || todayStr(); // تعديل تسوية قديمة يحافظ على تاريخها الأصلي
     pending.returnedNote = "تم إرجاع الفاتورة بالكامل — لا يوجد بيع، والكمية عادت إلى المخزون المتاح";
     logActivity(`إرجاع الفاتورة #${pending.number} بالكامل`);
     await settlePrepaidExcess(pending, prepaid, "الفاتورة مرتجعة بالكامل");
@@ -4170,7 +4187,7 @@ async function finalizePendingInvoice(){
   pending.cardFeeApplied = cardFeeApplied;
   pending.cardFeeAmount = cardFeeAmount;
   pending.status = "resolved";
-  pending.resolvedDate = todayStr();
+  pending.resolvedDate = pending.resolvedDate || pending.prevResolvedDate || todayStr(); // تعديل تسوية قديمة يحافظ على تاريخها الأصلي
   const returnedItems = pending.items.filter(it=>it.qty>it.soldQty).map(it=>`${itemFullLabel(it)}${it.color?" ("+it.color+")":""}: أُرجع ${fmtNum(it.qty-it.soldQty)} من ${fmtNum(it.qty)}`);
   pending.returnedNote = returnedItems.length ? ("مرتجع جزئي: "+returnedItems.join("، ")) : "بيع كامل بدون مرتجع";
   creditPendingDeliveryFee(pending);
@@ -4741,12 +4758,13 @@ function onPdZoneChange(zoneName){
 /* ==================== MONTHLY PROFITS ==================== */
 function monthlyProfitsData(){
   const map = monthlyProfitsLive();
+  const live = monthlyProfitsLive();
   const closed = state.closedMonths || {};
   Object.keys(closed).forEach(m=>{
     const snap = closed[m];
     map[m] = JSON.parse(JSON.stringify(snap.data));
     map[m]._locked = true;
-    map[m]._liveProfit = (monthlyProfitsLive()[m]||{profit:0}).profit;
+    map[m]._liveProfit = (live[m]||{profit:0}).profit;
   });
   return map;
 }
@@ -4806,7 +4824,7 @@ function monthLockCellHtml(m,row){
   if(!m) return "";
   if(row._locked){
     const diff = Math.round((row._liveProfit - row.profit)*100)/100;
-    return `<div style="font-size:11.5px;color:var(--muted);">🔒 مثبّت${Math.abs(diff)>=0.01?` — الحساب الحي الآن ${fmtNum(row._liveProfit)}`:""}</div>
+    return `<div style="font-size:11.5px;color:var(--muted);">🔒 مثبّت — هذا الرقم المعتمد${Math.abs(diff)>=0.01?` (لو انحسب توا يطلع ${fmtNum(row._liveProfit)} بسبب تغيّر متوسط سعر الشراء، للمعلومة بس)`:""}</div>
       <button class="btn ghost" onclick="reopenMonthProfit('${m}')">🔓 فك التثبيت</button>`;
   }
   const cur = todayStr().slice(0,7);
@@ -6326,7 +6344,8 @@ function renderCustomersPage(){
   let summaryHtml = "";
   if(customerSearchTerm && results.length){
     const resolved = results.filter(r=>r.status==="resolved");
-    const totalSpent = resolved.reduce((s,r)=>s+(Number(r.totalAmount)||0),0);
+    // المباع فعلاً بس: المرتجع ما ينحسبش
+    const totalSpent = resolved.reduce((s,r)=>s+(r.items||[]).reduce((t,it)=>t+Math.round((Number(it.price)||0)*(Number(it.soldQty)||0)*100)/100,0),0);
     const totalOrders = results.length;
     summaryHtml = `
       <div class="kpi-grid" style="margin-bottom:16px;">
@@ -6336,7 +6355,7 @@ function renderCustomersPage(){
       </div>`;
   }
   const rows = results.map(inv=>{
-    const items = inv.items.map(it=>`${esc(itemFullLabel(it))}${it.color?" ("+esc(it.color)+")":""}: ${fmtNum(it.status==='pending'?it.qty:(it.soldQty||0))}`).join("، ");
+    const items = inv.items.map(it=>`${esc(itemFullLabel(it))}${it.color?" ("+esc(it.color)+")":""}: ${fmtNum((inv.status==='pending'||inv.status==='shortage')?it.qty:(it.soldQty||0))}`).join("، ");
     return `<tr><td><span class="invoice-badge">${cityGroupLabel(inv.cityGroup)} #${inv.number}</span>${chatCellHtml(inv)}</td><td>${fmtDate(inv.resolvedDate||inv.date)}</td>
       <td>${esc(inv.phone1||"-")}${inv.phone2?" / "+esc(inv.phone2):""}</td><td>${esc(inv.city||"-")}</td>
       <td>${statusTag(inv.status)}</td><td>${fmt(inv.totalAmount)}</td>
@@ -6390,7 +6409,7 @@ function exportToExcel(){
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(purRows.length?purRows:[{ملاحظة:"لا توجد فواتير شراء بعد"}]), "فواتير الشراء");
 
     const salRows = [];
-    allSalesRecordsForDisplay().forEach(inv=> inv.items.forEach(it=> salRows.push({
+    allSalesRecordsForDisplay().filter(inv=>!inv.isCancelled).forEach(inv=> inv.items.forEach(it=> salRows.push({
       "رقم الفاتورة": inv.number, "تصنيف الفاتورة": cityGroupLabel(inv.cityGroup), التاريخ: inv.date, المصدر: inv.source, الحالة: inv.statusLabel||"مكتملة",
       المنتج: itemFamilyOf(it), التصنيف: itemSubOf(it), الصنف: it.catName, اللون: it.color||"", السعر: it.price, العدد: it.qty, الإجمالي: it.total, "الهاتف 1": inv.phone1||"", "الهاتف 2": inv.phone2||"", العنوان: inv.city||"",
       "طريقة الدفع": paymentsSummary(inv.payments), "عمولة بطاقة": inv.cardFeeApplied ? inv.cardFeeAmount : 0
@@ -6399,7 +6418,7 @@ function exportToExcel(){
 
     const pendRows = [];
     state.pendingInvoices.forEach(inv=> inv.items.forEach(it=> pendRows.push({
-      "رقم الفاتورة": inv.number, "تصنيف الفاتورة": cityGroupLabel(inv.cityGroup), الحالة: inv.status==='pending'?'معلقة':(inv.status==='resolved'?'مؤكدة (بيع)':'مرتجعة بالكامل'),
+      "رقم الفاتورة": inv.number, "تصنيف الفاتورة": cityGroupLabel(inv.cityGroup), الحالة: ({pending:'معلقة', shortage:'نواقص', resolved:'مؤكدة (بيع)', returned:'مرتجعة بالكامل', cancelled:'طلبية ملغية'})[inv.status] || inv.status,
       التاريخ: inv.date, المنتج: itemFamilyOf(it), التصنيف: itemSubOf(it), الصنف: it.catName, اللون: it.color||"", السعر: it.price, "العدد الأصلي": it.qty, "المُباع فعلياً": it.soldQty===null||it.soldQty===undefined?"":it.soldQty,
       "الهاتف 1": inv.phone1||"", "الهاتف 2": inv.phone2||"", العنوان: inv.city||"", المنطقة: inv.zone||"", "سعر التوصيل": inv.deliveryPrice||0, ملاحظة: inv.returnedNote||""
     })));
@@ -6424,6 +6443,17 @@ function exportToExcel(){
       {الحساب:"المبلغ المسحوب", البند:"المتبقي غير المسدد", القيمة: Math.round(cashWithdrawnRemaining().remaining*100)/100},
     ];
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(finRows), "الحسابات المالية");
+
+    // ورقة لحركة كل حساب (نفس سجل الحركات اللي في صفحة الحسابات، كامل)
+    [["cash","حركة الكاش"],["card","حركة البطاقة"],["transfers","حركة الحوالات"]].forEach(([key,sheetName])=>{
+      const rows = accountLedger(key).map(it=>({
+        التاريخ: it.date, البيان: it.label,
+        داخل: it.amount>0 ? Math.round(it.amount*100)/100 : "",
+        خارج: it.amount<0 ? Math.round(-it.amount*100)/100 : "",
+        ملاحظة: isOddDate(it.date) ? "تاريخ غلط" : ""
+      }));
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows.length?rows:[{ملاحظة:"لا توجد حركات على هذا الحساب"}]), sheetName);
+    });
 
     const monthMap = monthlyProfitsData();
     const monthRows = Object.keys(monthMap).sort().map(m=>{
