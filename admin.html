@@ -454,7 +454,7 @@ function showMoreList(k){ listLimit[k] += 50; render(); }
 function moreBtnHtml(k, total){ return total>listLimit[k] ? `<div style="text-align:center;margin-top:10px;"><button class="btn ghost" onclick="showMoreList('${k}')">عرض 50 إضافية (يظهر ${fmtNum(listLimit[k])} من ${fmtNum(total)})</button></div>` : ""; }
 function invNewestFirst(a,b){ return (b.date||"").localeCompare(a.date||"") || ((b.number||0)-(a.number||0)); }
 function newestFirstIdx(arr){
-  return (arr||[]).map((e,i)=>({e,i})).sort((x,y)=> (y.e.date||"").localeCompare(x.e.date||"") || (y.i-x.i));
+  return (arr||[]).map((e,i)=>({e,i})).sort((x,y)=> (isOddDate(y.e.date)-isOddDate(x.e.date)) || (y.e.date||"").localeCompare(x.e.date||"") || (y.i-x.i));
 }
 
 function defaultState(){
@@ -581,6 +581,17 @@ let supabaseClient = null;
 let realtimeChannel = null;
 let lastKnownUpdatedAt = null;
 let applyingRemoteUpdate = false;
+/* حماية الحفظ: كل حفظ في السحابة يتأكد إن النسخة اللي فيها هي نفس اللي عندنا قبل ما يكتب فوقها.
+   لو جهاز ثاني حفظ قبلنا، ما نمسحوش حركته: نجيبوا نسخته ونوريو المستخدم شن اللي ما انحفظش عندنا. */
+const _ownCloudWrites = new Set(); // أوقات حفظ هذا الجهاز، باش ما نعتبروش صداها تحديث من جهاز ثاني
+let _cloudWritesBlockedAlerted = false;
+function tsMs(s){
+  if(!s) return NaN;
+  let t = String(s).trim().replace(" ","T");
+  t = t.replace(/(\.\d{3})\d+/, "$1"); // Safari على الآيفون ما يقبلش أكثر من 3 أرقام بعد الثواني
+  if(/[+-]\d\d$/.test(t)) t += ":00";
+  return Date.parse(t);
+}
 
 function getSupabaseConfig(){
   try{ return { url: localStorage.getItem("bh_supabase_url")||"", key: localStorage.getItem("bh_supabase_key")||"", email: localStorage.getItem("bh_supabase_email")||"" }; }
@@ -643,6 +654,11 @@ function setupRealtimeSync(){
       .on("postgres_changes", { event:"*", schema:"public", table:"app_state", filter:`id=eq.${STATE_ROW_ID}` }, (payload)=>{
         if(!payload.new || !payload.new.updated_at) return;
         if(payload.new.updated_at === lastKnownUpdatedAt) return;
+        const incoming = tsMs(payload.new.updated_at);
+        if(_ownCloudWrites.has(incoming)) return; // صدى حفظ هذا الجهاز
+        if(lastKnownUpdatedAt && incoming <= tsMs(lastKnownUpdatedAt)) return; // نسخة أقدم من اللي عندنا
+        // عندنا حركة ما انحفظتش لين توا: ما نمسحوهاش. الحفظ الجاي يكتشف إن فيه نسخة أحدث ويورّيك شن اللي ما انحفظش
+        if(_savePending || _flushRunning) return;
         applyingRemoteUpdate = true;
         state = payload.new.data;
         lastKnownUpdatedAt = payload.new.updated_at;
@@ -818,13 +834,39 @@ async function storageGet(key){
   if(storageMode!=="cloud-error") storageMode="memory";
   return memoryFallbackValue ? {value:memoryFallbackValue} : null;
 }
-async function storageSet(key, val){
+async function storageSet(key, val, opts){
   if(supabaseClient){
+    // لو المنظومة ما قدرتش تجيب البيانات من السحابة وقت الفتح، ما نكتبوش نسخة هذا الجهاز (ممكن تكون قديمة) فوق السحابة
+    if(!_stateLoadedFromCloud && !(opts && opts.force)){
+      storageMode = "cloud-error";
+      try{ localStorage.setItem(key, val); }catch(e){}
+      if(!_cloudWritesBlockedAlerted){
+        _cloudWritesBlockedAlerted = true;
+        alert("⚠ المنظومة ما قدرتش تجيب بياناتك من السحابة وقت الفتح (غالباً النت ضعيف).\n\nباش ما تنمسحش حركاتك، المنظومة مش حتحفظ في السحابة توا.\n\nما تسجّلش أي حاجة. سكّر المنظومة وافتحها من جديد بعد ما يرجع النت.");
+      }
+      return false;
+    }
     try{
       const nowIso = new Date().toISOString();
-      const { error } = await supabaseClient.from("app_state").upsert({ id: STATE_ROW_ID, data: JSON.parse(val), updated_at: nowIso });
-      if(error) throw error;
+      const payload = { data: JSON.parse(val), updated_at: nowIso };
+      if(lastKnownUpdatedAt && !(opts && opts.force)){
+        // نكتبوا بس لو النسخة اللي في السحابة هي نفس اللي فتحناها
+        const { data, error } = await supabaseClient.from("app_state").update(payload)
+          .eq("id", STATE_ROW_ID).eq("updated_at", lastKnownUpdatedAt).select("updated_at");
+        if(error) throw error;
+        if(!data || data.length===0){ await handleSaveConflict(val); return false; }
+      } else {
+        if(!(opts && opts.force)){
+          const { data: existing, error: e1 } = await supabaseClient.from("app_state").select("updated_at").eq("id", STATE_ROW_ID).maybeSingle();
+          if(e1) throw e1;
+          if(existing && existing.updated_at){ await handleSaveConflict(val); return false; }
+        }
+        const { error } = await supabaseClient.from("app_state").upsert(Object.assign({ id: STATE_ROW_ID }, payload));
+        if(error) throw error;
+      }
       lastKnownUpdatedAt = nowIso;
+      _ownCloudWrites.add(tsMs(nowIso));
+      if(_ownCloudWrites.size>50){ const first = _ownCloudWrites.values().next().value; _ownCloudWrites.delete(first); }
       storageMode = "cloud";
       try{ localStorage.setItem(key, val); }catch(e){}
       return true;
@@ -839,6 +881,38 @@ async function storageSet(key, val){
 }
 
 
+/* جهاز ثاني حفظ قبلنا: ما نكتبوش فوقه. نحتفظوا بنسخة هذا الجهاز محلياً، نجيبوا نسخة السحابة،
+   ونوريو المستخدم الحركات اللي سجّلها وما انحفظتش باش يعاود يسجّلها. */
+async function handleSaveConflict(localVal){
+  storageMode = "cloud";
+  let local = null;
+  try{ local = JSON.parse(localVal); }catch(e){}
+  try{ localStorage.setItem(STORAGE_KEY + "_conflict_" + Date.now(), localVal); }catch(e){}
+  try{
+    const { data, error } = await supabaseClient.from("app_state").select("data, updated_at").eq("id", STATE_ROW_ID).maybeSingle();
+    if(error) throw error;
+    if(!data || !data.data) return;
+    const remote = data.data;
+    const remoteKeys = new Set(((remote.activityLog)||[]).map(a=>a.ts+"|"+a.text));
+    const missing = ((local && local.activityLog)||[]).filter(a=>!remoteKeys.has(a.ts+"|"+a.text));
+    applyingRemoteUpdate = true;
+    state = remote;
+    lastKnownUpdatedAt = data.updated_at;
+    _stateLoadedFromCloud = true;
+    try{ localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }catch(e){}
+    render();
+    applyingRemoteUpdate = false;
+    const lines = missing.slice(0,10).map(a=>"• " + a.text).join("\n");
+    alert("⚠ المنظومة انحفظت من جهاز ثاني قبل ما تنحفظ آخر حركاتك هني.\n\nباش ما نمسحوش حركات الجهاز الثاني، جبنا آخر نسخة من السحابة.\n\n" +
+      (lines ? ("الحركات اللي ما انحفظتش، عاود سجّلها:\n" + lines) : "راجع آخر حاجة سجّلتها، ولو مش موجودة عاود سجّلها.") +
+      "\n\nالأفضل تشتغل من جهاز واحد في نفس الوقت.");
+  }catch(e){
+    console.error("conflict reload failed", e);
+    storageMode = "cloud-error";
+    alert("⚠ المنظومة انحفظت من جهاز ثاني، وما قدرناش نجيبوا آخر نسخة. سكّر المنظومة وافتحها من جديد، وراجع آخر حركاتك.");
+  }
+  updateSaveIndicator();
+}
 async function loadState(){
   initSupabase();
   if(supabaseClient){
@@ -1337,15 +1411,25 @@ async function resetRolePasswordsAndEnterAsAdmin(){
 let lastSaveOk = true;
 /* حفظ سريع: نسخة محلية فورية + رفع سحابي مجمَّع (debounce) حتى لا تنتظر الواجهة الشبكة عند كل نقرة */
 let _saveTimer = null, _savePending = false;
+let _flushRunning = null;
 async function flushSaveState(){
   clearTimeout(_saveTimer); _saveTimer = null;
-  if(!_savePending) return;
+  // حفظ واحد في المرة: لو فيه حفظ شغال نستنوه، باش حركتين ورا بعض ما يمسحوش بعض
+  while(_flushRunning){ try{ await _flushRunning; }catch(e){} }
+  if(!_savePending) return lastSaveOk;
   _savePending = false;
-  try{ _catTotalsCache = {}; state.reportSnapshot = dailyReportData(); }catch(e){ console.error("report snapshot failed", e); }
-  const ok = await storageSet(STORAGE_KEY, JSON.stringify(state));
-  lastSaveOk = ok;
-  updateSaveIndicator();
-  scheduleCatalogSync();
+  let done;
+  _flushRunning = new Promise(r=>{ done = r; });
+  try{
+    try{ _catTotalsCache = {}; state.reportSnapshot = dailyReportData(); }catch(e){ console.error("report snapshot failed", e); }
+    const ok = await storageSet(STORAGE_KEY, JSON.stringify(state));
+    lastSaveOk = ok;
+    updateSaveIndicator();
+    scheduleCatalogSync();
+    return ok;
+  } finally {
+    const r = done; _flushRunning = null; r();
+  }
 }
 /* تحديث المتجر تلقائياً بعد أي حفظ (بيع، فاتورة، تسوية، شراء...) إذا تغيّرت كميات أو بيانات الأصناف المعروضة */
 let _lastPublishedCatalogJson = null;
@@ -1410,7 +1494,28 @@ function fmt(n){ if(n===undefined||n===null||isNaN(n)) n=0; return Number(n).toL
 function fmtNum(n){ if(n===undefined||n===null||isNaN(n)) n=0; return Number(n).toLocaleString("en-US",{maximumFractionDigits:2}); }
 function sumBy(arr,key){ return arr.reduce((s,x)=>s+(Number(x[key])||0),0); }
 function todayStr(){ const d = new Date(); const p2 = n=>String(n).padStart(2,"0"); return d.getFullYear()+"-"+p2(d.getMonth()+1)+"-"+p2(d.getDate()); } // تاريخ محلي (وليس UTC) كي لا يتأخر يوماً بعد منتصف الليل
-function fmtDate(d){ return d || "-"; }
+const MIN_MONEY_DATE = "2022-01-01";
+/* تاريخ غريب: سنة قبل 2022 أو تاريخ مكتوب غلط (مثلاً 0005-12-21). يطلع فوق في القوائم وبعلامة ⚠ باش ما يتخبّاش */
+function isOddDate(d){
+  if(!d || d==="-") return false;
+  if(!/^\d{4}-\d{2}-\d{2}/.test(d)) return true;
+  return d.slice(0,10) < MIN_MONEY_DATE;
+}
+function fmtDate(d){ return isOddDate(d) ? ("⚠ " + d + " (تاريخ غلط)") : (d || "-"); }
+/* يتأكد من تاريخ أي حركة فلوس قبل ما تنسجّل */
+async function checkMoneyDate(date, opts){
+  opts = opts || {};
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(date||"")){ alert("التاريخ مش صحيح. اختاره من جديد وعاود."); return false; }
+  const today = todayStr();
+  if(date < MIN_MONEY_DATE){ alert(`التاريخ ${date} قبل 2022، غالباً السنة انكتبت غلط.\n\nصلّح التاريخ وعاود.`); return false; }
+  const d = new Date(); d.setFullYear(d.getFullYear()+1);
+  const p2 = n=>String(n).padStart(2,"0");
+  const maxDate = d.getFullYear()+"-"+p2(d.getMonth()+1)+"-"+p2(d.getDate());
+  if(date > maxDate){ alert(`التاريخ ${date} بعيد بزاف في المستقبل، غالباً السنة انكتبت غلط.\n\nصلّح التاريخ وعاود.`); return false; }
+  if(date > today) return await showCustomConfirm(`التاريخ ${date} بعد اليوم. متأكد منه؟`);
+  if(!opts.skipMonthCheck && date.slice(0,7) !== today.slice(0,7)) return await showCustomConfirm(`التاريخ ${date} مش في الشهر هذا. متأكد منه؟`);
+  return true;
+}
 function esc(s){ return (s||"").toString().replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
 function cityGroupOf(city){ return (city||"").trim().includes("طرابلس") ? "tripoli" : "other"; }
 function cityGroupLabel(g){ return g==="tripoli" ? "طرابلس" : "مدن أخرى"; }
@@ -1992,7 +2097,7 @@ function accountLedger(key){
     if(t.fromAccount===key) push(t.date, `تحويل إلى ${ACCOUNT_LABELS[t.toAccount]}${t.notes?": "+t.notes:""}`, -(Number(t.amount)||0));
     if(t.toAccount===key) push(t.date, `تحويل من ${ACCOUNT_LABELS[t.fromAccount]}${t.notes?": "+t.notes:""}`, Number(t.amount)||0);
   });
-  items.sort((a,b)=> (b.date||"").localeCompare(a.date||""));
+  items.sort((a,b)=> (isOddDate(b.date)-isOddDate(a.date)) || (b.date||"").localeCompare(a.date||""));
   return items;
 }
 function deliveryTotal(){ const a = state.accounts.delivery; return a.base.total + sumBy(a.entries,"amount"); }
@@ -3266,12 +3371,13 @@ function addDraftPurchasePayment(){
 }
 function removeDraftPurchasePayment(idx){ puDraftPayments.splice(idx,1); render(); }
 
-function saveDraftPurchaseInvoice(){
+async function saveDraftPurchaseInvoice(){
   if(!puDraftItems.length){ alert("أضف صنفاً واحداً على الأقل للفاتورة"); return; }
   const total = puDraftTotal();
   const paid = puDraftPaid();
   if(Math.abs(total-paid) > 0.01){ alert(`إجمالي الفاتورة ${fmtNum(total)} لا يساوي إجمالي المدفوع ${fmtNum(paid)}. يرجى تعديل طرق الدفع.`); return; }
   const date = document.getElementById("pu_date").value || todayStr();
+  if(!(await checkMoneyDate(date, {skipMonthCheck: !!editingPurchaseInvoiceId}))) return;
   const seller = document.getElementById("pu_seller").value;
 
   if(editingPurchaseInvoiceId){
@@ -3554,9 +3660,10 @@ function addDraftPendingItem(){
   render();
 }
 function removeDraftPendingItem(idx){ draftRowEdit=null; pdDraftItems.splice(idx,1); render(); }
-function savePendingInvoice(){
+async function savePendingInvoice(){
   if(!pdDraftItems.length){ alert("أضف صنفاً واحداً على الأقل"); return; }
   const date = document.getElementById("pd_date").value || todayStr();
+  if(!(await checkMoneyDate(date, {skipMonthCheck: !!editingPendingId}))) return;
   const phone1 = document.getElementById("pd_phone1").value;
   const phone2 = document.getElementById("pd_phone2").value;
   const cityGroup = document.getElementById("pd_cityGroup").value;
@@ -4194,6 +4301,7 @@ async function savePrepayment(){
   const amount = Math.round((parseFloat(document.getElementById("pp_amount").value)||0)*100)/100;
   const date = document.getElementById("pp_date").value || todayStr();
   if(!(amount>0)){ alert("يرجى إدخال مبلغ صحيح أكبر من صفر"); return; }
+  if(!(await checkMoneyDate(date))) return;
   const already = invoicePrepaidTotal(inv);
   if(already+amount > inv.totalAmount + 0.01){
     alert(`المبلغ أكبر من قيمة الفاتورة. قيمة الأصناف ${fmtNum(inv.totalAmount)}، والمدفوع مقدماً حتى الآن ${fmtNum(already)}، فالحد الأقصى المسموح ${fmtNum(Math.max(0,inv.totalAmount-already))}.\n\n(قيمة التوصيل تُسجَّل كالمعتاد عند التسوية.)`);
@@ -4722,9 +4830,12 @@ function renderAccounts(){
   const formHtml = subDef.fields.map(([fid,label,type])=>`
     <div class="field"><label>${label}</label><input type="${type}" ${type==='number'?'step="0.01"':''} id="mf_${fid}" ${type==='date'?`value="${todayStr()}"`:''}></div>`
   ).join("");
-  const ledger = accountLedger(key).slice(0,25);
+  const fullLedger = accountLedger(key);
+  const ledgerAll = !!ledgerShowAll[key];
+  const ledger = ledgerAll ? fullLedger : fullLedger.slice(0,25);
+  const oddCount = fullLedger.filter(it=>isOddDate(it.date)).length;
   const ledgerHtml = ledger.map(it=>`
-    <tr><td>${fmtDate(it.date)}</td><td>${esc(it.label)}</td><td class="ledger-flow ${it.amount>=0?'pos':'neg'}">${it.amount>=0?'+':''}${fmtNum(it.amount)}</td></tr>`
+    <tr${isOddDate(it.date)?' style="background:rgba(200,40,40,.08);color:var(--danger);font-weight:700;"':''}><td>${fmtDate(it.date)}</td><td>${esc(it.label)}</td><td class="ledger-flow ${it.amount>=0?'pos':'neg'}">${it.amount>=0?'+':''}${fmtNum(it.amount)}</td></tr>`
   ).join("") || `<tr><td colspan="3" class="empty-row">لا توجد حركات على هذا الحساب بعد</td></tr>`;
   return `
     <div class="acc-balance-row">
@@ -4938,12 +5049,16 @@ END $$;</pre>
       <div class="table-wrap" style="margin-top:14px;"><table><thead><tr>${subDef.fields.map(([,l])=>`<th>${l}</th>`).join("")}<th></th></tr></thead><tbody>${rowsHtml}</tbody></table></div>
     </div>
     <div class="section">
-      <div class="section-title">🧾 سجل حركة حساب "${ACCOUNT_LABELS[key]}" (آخر 25 حركة)</div>
+      <div class="section-title">🧾 سجل حركة حساب "${ACCOUNT_LABELS[key]}" (${ledgerAll ? `كل الحركات: ${fullLedger.length}` : `آخر ${Math.min(25, fullLedger.length)} من ${fullLedger.length} حركة`})</div>
       <div class="section-hint">يشمل الإدخالات اليدوية + فواتير الشراء/البيع والمصروفات والمسحوبات المرتبطة بهذا الحساب. للحذف، افتح مصدر العملية.</div>
+      ${oddCount ? `<div class="section-hint" style="color:var(--danger);font-weight:700;">⚠ فيه ${oddCount} حركة تاريخها غلط (قبل 2022)، وهي محسوبة في الرصيد. تلقاها فوق في أول السجل.</div>` : ""}
       <div class="table-wrap"><table><thead><tr><th>التاريخ</th><th>البيان</th><th>القيمة</th></tr></thead><tbody>${ledgerHtml}</tbody></table></div>
+      ${fullLedger.length>25 ? `<button class="btn ghost" style="margin-top:10px;" onclick="toggleLedgerShowAll('${key}')">${ledgerAll ? "عرض آخر 25 حركة بس" : `عرض كل الحركات (${fullLedger.length})`}</button>` : ""}
     </div>`;
 }
 function setAccountMainTab(key){ accountMainTab = key; render(); }
+const ledgerShowAll = {};
+function toggleLedgerShowAll(key){ ledgerShowAll[key] = !ledgerShowAll[key]; render(); }
 async function connectSupabase(){
   const url = document.getElementById("sb_url").value.trim();
   const key = document.getElementById("sb_key").value.trim();
@@ -4968,10 +5083,11 @@ async function connectSupabase(){
     if(error) throw error;
     if(data && data.data && Object.keys(data.data).length){
       const useCloud = await showCustomConfirm('توجد بيانات محفوظة مسبقاً في قاعدة البيانات السحابية.\n\nاضغط "تأكيد" لاستخدام بيانات السحابة (سيتم استبدال بيانات هذا الجهاز بها).\nاضغط "إلغاء" لرفع بيانات هذا الجهاز إلى السحابة بدلاً منها.');
-      if(useCloud){ state = data.data; lastKnownUpdatedAt = data.updated_at; }
-      else { await storageSet(STORAGE_KEY, JSON.stringify(state)); }
+      if(useCloud){ state = data.data; lastKnownUpdatedAt = data.updated_at; _stateLoadedFromCloud = true; }
+      else { await storageSet(STORAGE_KEY, JSON.stringify(state), {force:true}); _stateLoadedFromCloud = true; }
     } else {
-      await storageSet(STORAGE_KEY, JSON.stringify(state));
+      await storageSet(STORAGE_KEY, JSON.stringify(state), {force:true});
+      _stateLoadedFromCloud = true;
     }
     setupRealtimeSync();
     setupOnlineOrdersRealtime();
@@ -5009,20 +5125,29 @@ async function updatePasswords(){
     alert("⚠ تعذّر حفظ كلمة المرور. تحقق من اتصال الإنترنت وحاول مرة أخرى قبل إغلاق الصفحة، وإلا فقد لا تُحفظ.");
   }
 }
-function addInternalTransfer(){
+async function addInternalTransfer(){
   const fromAccount = document.getElementById("tr_from").value;
   const toAccount = document.getElementById("tr_to").value;
   const amount = parseFloat(document.getElementById("tr_amount").value);
   const date = document.getElementById("tr_date").value || todayStr();
   const notes = document.getElementById("tr_notes").value;
   if(!amount){ alert("يرجى إدخال المبلغ"); return; }
+  if(!(await checkMoneyDate(date))) return;
   if(fromAccount===toAccount){ alert("يرجى اختيار حسابين مختلفين"); return; }
   state.internalTransfers.push({id:"trf_"+Date.now()+Math.random().toString(36).slice(2,6), date, fromAccount, toAccount, amount, notes});
   logActivity(`تحويل ${fmtNum(amount)} من "${ACCOUNT_LABELS[fromAccount]}" إلى "${ACCOUNT_LABELS[toAccount]}"`);
   saveState(); render();
 }
-function deleteInternalTransfer(idx){
-  state.internalTransfers.splice(idx,1);
+async function deleteInternalTransfer(idx){
+  const list = state.internalTransfers;
+  const t = list && list[idx];
+  if(!t) return;
+  const desc = `القيمة: ${fmtNum(t.amount)}\nالتاريخ: ${t.date||"-"}\nمن: ${ACCOUNT_LABELS[t.fromAccount]||"-"} إلى: ${ACCOUNT_LABELS[t.toAccount]||"-"}${t.notes?"\nملاحظات: "+t.notes:""}`;
+  if(!(await showCustomConfirm(`متأكد تبي تحذف التحويل هذا؟\n\n${desc}`))) return;
+  const i = state.internalTransfers.indexOf(t);
+  if(i<0){ alert("البيانات تحدّثت من جهاز ثاني. راجع القائمة وعاود الحذف لو لازم."); render(); return; }
+  state.internalTransfers.splice(i,1);
+  logActivity(`حذف تحويل ${fmtNum(t.amount)} من "${ACCOUNT_LABELS[t.fromAccount]||"-"}" إلى "${ACCOUNT_LABELS[t.toAccount]||"-"}" بتاريخ ${t.date||"-"}`);
   saveState(); render();
 }
 function setAccountSubTab(key, sub){ accountSubTab[key] = sub; render(); }
@@ -5032,7 +5157,7 @@ function setOpeningBalance(key){
   logActivity(`تحديث الرصيد الافتتاحي لحساب "${ACCOUNT_LABELS[key]}"`);
   saveState(); render();
 }
-function addManualEntry(accKey, subKey, fieldIds){
+async function addManualEntry(accKey, subKey, fieldIds){
   const acc = state.accounts[accKey];
   const entry = {}; let amount = null;
   fieldIds.forEach(fid=>{
@@ -5042,11 +5167,29 @@ function addManualEntry(accKey, subKey, fieldIds){
     if(fid==='amount') amount = entry[fid];
   });
   if(!amount){ alert("يرجى إدخال القيمة"); return; }
+  if(fieldIds.includes('date')){
+    if(!entry.date) entry.date = todayStr();
+    if(!(await checkMoneyDate(entry.date))) return;
+  }
   acc[subKey].push(entry);
   logActivity(`إضافة عملية (${amount}) إلى حساب "${ACCOUNT_LABELS[accKey]}"`);
   saveState(); render();
 }
-function deleteManualEntry(accKey, subKey, idx){ state.accounts[accKey][subKey].splice(idx,1); saveState(); render(); }
+async function deleteManualEntry(accKey, subKey, idx){
+  const list = state.accounts[accKey] && state.accounts[accKey][subKey];
+  const e = list && list[idx];
+  if(!e) return;
+  const sub = (ACCOUNT_SUBTABS[accKey]||[]).find(t=>t.key===subKey);
+  const label = sub ? sub.label : "عملية";
+  const extra = e.type || e.notes || e.address || "";
+  if(!(await showCustomConfirm(`متأكد تبي تحذف العملية هذي من حساب "${ACCOUNT_LABELS[accKey]}"؟\n\nالنوع: ${label}\nالقيمة: ${fmtNum(e.amount)}\nالتاريخ: ${e.date||"-"}${extra?"\nالبيان: "+extra:""}`))) return;
+  const cur = state.accounts[accKey] && state.accounts[accKey][subKey];
+  const i = cur ? cur.indexOf(e) : -1;
+  if(i<0){ alert("البيانات تحدّثت من جهاز ثاني. راجع القائمة وعاود الحذف لو لازم."); render(); return; }
+  cur.splice(i,1);
+  logActivity(`حذف عملية (${label}) ${fmtNum(e.amount)} بتاريخ ${e.date||"-"} من حساب "${ACCOUNT_LABELS[accKey]}"`);
+  saveState(); render();
+}
 
 /* ==================== DELIVERY ==================== */
 function renderDelivery(){
@@ -5111,8 +5254,9 @@ function deleteDeliveryZone(idx){
   state.deliveryZones.splice(idx,1);
   saveState(); render();
 }
-function addDelivery(){
+async function addDelivery(){
   const date = document.getElementById("dv_date").value || todayStr();
+  if(!(await checkMoneyDate(date))) return;
   const amount = parseFloat(document.getElementById("dv_amount").value);
   const account = document.getElementById("dv_account").value;
   if(!amount){ alert("يرجى إدخال القيمة"); return; }
@@ -5120,7 +5264,22 @@ function addDelivery(){
   logActivity(`إضافة عملية توصيل بقيمة ${amount} إلى حساب "${ACCOUNT_LABELS[account]}"`);
   saveState(); render();
 }
-function deleteSimpleEntry(accKey, listKey, idx){ state.accounts[accKey][listKey].splice(idx,1); saveState(); render(); }
+const SIMPLE_ENTRY_LABELS = { "delivery|entries":"قيد توصيل", "expenses|entries":"مصروف", "cashWithdrawn|withdrawals":"سحب شخصي", "cashWithdrawn|repayments":"سداد" };
+async function deleteSimpleEntry(accKey, listKey, idx){
+  const list = state.accounts[accKey] && state.accounts[accKey][listKey];
+  const e = list && list[idx];
+  if(!e) return;
+  const label = SIMPLE_ENTRY_LABELS[accKey+"|"+listKey] || "حركة";
+  const accName = ACCOUNT_LABELS[e.account||"cash"] || "-";
+  const extra = e.type || e.notes || "";
+  if(!(await showCustomConfirm(`متأكد تبي تحذف ${label}؟\n\nالقيمة: ${fmtNum(e.amount)}\nالتاريخ: ${e.date||"-"}\nالحساب: ${accName}${extra?"\nالبيان: "+extra:""}`))) return;
+  const cur = state.accounts[accKey] && state.accounts[accKey][listKey];
+  const i = cur ? cur.indexOf(e) : -1;
+  if(i<0){ alert("البيانات تحدّثت من جهاز ثاني. راجع القائمة وعاود الحذف لو لازم."); render(); return; }
+  cur.splice(i,1);
+  logActivity(`حذف ${label} ${fmtNum(e.amount)} بتاريخ ${e.date||"-"} من حساب "${accName}"`);
+  saveState(); render();
+}
 
 /* ==================== EXPENSES ==================== */
 function renderExpenses(){
@@ -5151,12 +5310,13 @@ function renderExpenses(){
       <div class="table-wrap" style="margin-top:14px;"><table><thead><tr><th>التاريخ</th><th>النوع</th><th>القيمة</th><th>الحساب</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
     </div>`;
 }
-function addExpense(){
+async function addExpense(){
   const date = document.getElementById("ex_date").value || todayStr();
   const type = document.getElementById("ex_type").value;
   const amount = parseFloat(document.getElementById("ex_amount").value);
   const account = document.getElementById("ex_account").value;
   if(!amount){ alert("يرجى إدخال القيمة"); return; }
+  if(!(await checkMoneyDate(date))) return;
   state.accounts.expenses.entries.push({date, type, amount, account});
   logActivity(`إضافة مصروف (${amount}) من حساب "${ACCOUNT_LABELS[account]}"`);
   saveState(); render();
@@ -5218,22 +5378,24 @@ function renderCashWithdrawn(){
         <div class="table-wrap" style="margin-top:14px;"><table><thead><tr><th>التاريخ</th><th>القيمة</th><th>ملاحظات</th><th>الحساب</th><th></th></tr></thead><tbody>${rRows}</tbody></table></div></div>
     </div>`;
 }
-function addWithdrawal(){
+async function addWithdrawal(){
   const date = document.getElementById("cw_date").value || todayStr();
   const amount = parseFloat(document.getElementById("cw_amount").value);
   const notes = document.getElementById("cw_notes").value;
   const account = document.getElementById("cw_account").value;
   if(!amount){ alert("يرجى إدخال القيمة"); return; }
+  if(!(await checkMoneyDate(date))) return;
   state.accounts.cashWithdrawn.withdrawals.push({date, amount, notes, account});
   logActivity(`سحب شخصي ${amount} من حساب "${ACCOUNT_LABELS[account]}"`);
   saveState(); render();
 }
-function addRepayment(){
+async function addRepayment(){
   const date = document.getElementById("rp_date").value || todayStr();
   const amount = parseFloat(document.getElementById("rp_amount").value);
   const notes = document.getElementById("rp_notes").value;
   const account = document.getElementById("rp_account").value;
   if(!amount){ alert("يرجى إدخال القيمة"); return; }
+  if(!(await checkMoneyDate(date))) return;
   state.accounts.cashWithdrawn.repayments.push({date, amount, notes, account});
   logActivity(`سداد قيمة ${amount} إلى حساب "${ACCOUNT_LABELS[account]}"`);
   saveState(); render();
@@ -5404,6 +5566,7 @@ async function syncCourierSettlements(silent){
     const { data, error } = await supabaseClient.from("courier_settlements").select("*").eq("status","new");
     if(error) throw error;
     let appliedCount = 0;
+    const handledIds = [];
     for(const row of (data||[])){
       const sd = row.settlement_data || {};
       if(sd.cancelled){
@@ -5429,9 +5592,22 @@ async function syncCourierSettlements(silent){
           appliedCount++;
         }
       }
-      await supabaseClient.from("courier_settlements").update({status:"processed"}).eq("id", row.id);
+      handledIds.push(row.id);
     }
-    if(appliedCount>0){ await saveState(); await autoPublishCourierInvoices(); }
+    if(appliedCount>0){
+      // نعلّموا التسوية «انستلمت» بس بعد ما تنحفظ فعلاً في السحابة، باش لو تقفّلت الصفحة أو فشل الحفظ ترجع تنستلم المرة الجاية
+      saveState();
+      const saved = await flushSaveState();
+      if(!saved){
+        render();
+        if(!silent) alert("استلمنا تحديثات المندوبين لكن ما قدرناش نحفظوها في السحابة توا. حترجع تنستلم تلقائياً لما يرجع الاتصال.");
+        return;
+      }
+    }
+    for(const id of handledIds){
+      await supabaseClient.from("courier_settlements").update({status:"processed"}).eq("id", id);
+    }
+    if(appliedCount>0){ await autoPublishCourierInvoices(); }
     render();
     if(!silent) alert(appliedCount>0 ? `تم استلام ${appliedCount} تحديث جديد من المندوبين ✅` : "لا توجد تحديثات جديدة من المندوبين حالياً");
   }catch(e){
