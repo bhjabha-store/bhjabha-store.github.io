@@ -4813,6 +4813,12 @@ function monthlyProfitsData(){
     map[m] = JSON.parse(JSON.stringify(snap.data));
     map[m]._locked = true;
     map[m]._liveProfit = (live[m]||{profit:0}).profit;
+    // الشهر المثبّت يقعد بأرقامه، لكن عمولة البطاقة 1% تنخصم منه (لو تثبّت قبل ما تدخل العمولة في المصروفات)
+    if(map[m].cardFees===undefined){
+      const fees = (live[m] && live[m].cardFees) || 0;
+      map[m].cardFees = fees;
+      map[m].expenses = (Number(map[m].expenses)||0) + fees;
+    }
   });
   return map;
 }
