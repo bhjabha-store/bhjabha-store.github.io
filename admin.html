@@ -2469,10 +2469,15 @@ function renderDashboard(){
       <div class="acc-balance-card acc-transfers" onclick="goTo('accounts')"><div class="lbl">رصيد الحوالات</div><div class="val">${fmt(accountBalance('transfers'))}</div></div>
     </div>`;
   const shortagesCount = shortageRows().length;
+  // الصافي الكلي بنفس أرقام المربعات اللي جنبه: إجمالي الأرباح + التوصيل − المصروفات − عمولة البطاقة 1%
+  const homeCardFees = cardCommissionEntries().reduce((s,e)=>s+e.amount,0);
+  const homeNet = g.profit + deliveryTotal() - expensesTotal() - homeCardFees;
   const kpis = [
     ["إجمالي مبلغ المشتريات (كل الأصناف)", fmt(g.purchaseAmount), "wine"],
     ["إجمالي مبلغ المبيعات (كل الأصناف)", fmt(g.saleAmount), "teal"],
     ["إجمالي الأرباح", fmt(g.profit), "gold"],
+    ["التوصيل (اللي دخل حساباتك)", fmt(deliveryTotal()), "teal"],
+    ["الصافي الكلي (أرباح + توصيل − مصروفات وعمولة البطاقة)", fmt(homeNet), "gold"],
     ["قيمة البضاعة في المخزون", fmt(g.stockValue), "wine"],
     ["إجمالي مصروفات المشروع", fmt(expensesTotal()), "danger"],
     ["صافي المسحوب الشخصي غير المسدد", fmt(cw.remaining), "danger"],
