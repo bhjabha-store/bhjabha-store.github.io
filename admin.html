@@ -779,7 +779,7 @@ function correctDeliveryFeeAmount(id){
   const inv = state.pendingInvoices.find(i=>i.id===id);
   if(!inv) return;
   const newAmount = parseFloat(document.getElementById("rs_delivery_fee_correction").value);
-  if(!newAmount || newAmount<0){ alert("أدخل قيمة صحيحة (0 أو أكثر)"); return; }
+  if(isNaN(newAmount) || newAmount<0){ alert("أدخل قيمة صحيحة (0 أو أكثر)"); return; }
   const entry = state.accounts.delivery.entries.find(e=>e.invoiceId && e.invoiceId===inv.id) || state.accounts.delivery.entries.find(e=>!e.invoiceId && e.invoiceNumber===inv.number && e.cityGroup===inv.cityGroup);
   if(!entry){ alert("تعذّر العثور على قيد التوصيل الأصلي لهذه الفاتورة في الحسابات — قد يكون حُذف يدوياً."); return; }
   const oldAmount = entry.amount;
@@ -3822,6 +3822,24 @@ async function deletePendingInvoice(id){
         if(cat && cat.colors && cat.colors[it.color]!==undefined) cat.colors[it.color] += sold;
       }
     });
+    // قيمة التوصيل اللي دخلت الحساب من الفاتورة هذي
+    if(inv.deliveryAccountAssigned){
+      const dl = state.accounts.delivery.entries;
+      let di = dl.findIndex(e=>e.invoiceId && e.invoiceId===inv.id);
+      if(di<0){ for(let k=dl.length-1;k>=0;k--){ const e=dl[k]; if(!e.invoiceId && e.invoiceNumber===inv.number && e.cityGroup===inv.cityGroup){ di=k; break; } } }
+      if(di>=0){
+        const de = dl[di];
+        const accName = ACCOUNT_LABELS[de.account||"cash"] || "-";
+        const removeIt = await showCustomConfirm(`قيمة توصيل الفاتورة #${inv.number} (${fmtNum(de.amount)}) داخلة في حساب "${accName}".\n\n• تأكيد: تنشال من الحساب مع الفاتورة.\n• إلغاء: تبقى في الحساب (لو الزبونة دفعت التوصيل فعلاً).`);
+        const cur = state.accounts.delivery.entries.indexOf(de);
+        if(removeIt && cur>=0){
+          state.accounts.delivery.entries.splice(cur,1);
+          logActivity(`حذف الفاتورة #${inv.number} — انشالت قيمة توصيلها (${fmtNum(de.amount)}) من حساب "${accName}"`);
+        } else if(!removeIt){
+          logActivity(`حذف الفاتورة #${inv.number} — بقيت قيمة توصيلها (${fmtNum(de.amount)}) في حساب "${accName}"`);
+        }
+      }
+    }
     state.pendingInvoices = state.pendingInvoices.filter(i=>i.id!==id);
     const counterKey = inv.cityGroup==="tripoli" ? "nextPendingInvoiceNoTripoli" : "nextPendingInvoiceNoOther";
     if(inv.number === state[counterKey] - 1){ state[counterKey] = inv.number; }
@@ -4074,8 +4092,14 @@ function creditPendingDeliveryFee(pending){
   const effectiveDeliveryPrice = (pending.courierResolution && pending.courierResolution.deliveryPriceFinal!==undefined && pending.courierResolution.deliveryPriceFinal!==null)
     ? pending.courierResolution.deliveryPriceFinal : pending.deliveryPrice;
   const deliveryGoesToAccount = pending.courierType !== "rep" && pending.courierType !== "company";
-  const amountToCredit = (effectiveDeliveryPrice>0 && resolveDeliveryAmount>0) ? resolveDeliveryAmount : effectiveDeliveryPrice;
-  if(effectiveDeliveryPrice>0 && !pending.deliveryAccountAssigned && resolveDeliveryAccount && deliveryGoesToAccount){
+  // القيمة اللي كتبها المستخدم وقت التسوية هي اللي تدخل الحساب، حتى لو كتب 0 (يعني ما استلمش توصيل)
+  const typedAmount = Number(resolveDeliveryAmount);
+  const amountToCredit = (isFinite(typedAmount) && typedAmount>=0) ? Math.round(typedAmount*100)/100 : effectiveDeliveryPrice;
+  if(effectiveDeliveryPrice>0 && !pending.deliveryAccountAssigned && resolveDeliveryAccount && deliveryGoesToAccount && amountToCredit<=0){
+    pending.deliveryPrice = 0;
+    if(pending.courierResolution) pending.courierResolution.deliveryPriceFinal = 0;
+    logActivity(`قيمة توصيل الفاتورة #${pending.number} انكتبت 0 وقت التسوية، فما انضافتش لأي حساب`);
+  } else if(effectiveDeliveryPrice>0 && !pending.deliveryAccountAssigned && resolveDeliveryAccount && deliveryGoesToAccount){
     state.accounts.delivery.entries.push({date: pending.resolvedDate, amount: amountToCredit, account: resolveDeliveryAccount, invoiceNumber: pending.number, cityGroup: pending.cityGroup, invoiceId: pending.id});
     pending.deliveryAccountAssigned = resolveDeliveryAccount;
     pending.deliveryPrice = amountToCredit;
