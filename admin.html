@@ -2490,11 +2490,11 @@ function renderDashboard(){
     kpiCard("الصافي الكلي (أرباح + توصيل − مصروفات وعمولة البطاقة)", fmt(homeNet), "wine", {strong:true}),
   ].join("");
   const kpiHtml = [
+    kpiCard("قيمة البضاعة في المخزون", fmt(g.stockValue), "wine"),
+    kpiCard("صافي المسحوب الشخصي غير المسدد", fmt(cw.remaining), "danger"),
     kpiCard("مبلغ قيد التسوية — اضغط للعرض", fmt(awaitingAmount), "gold", {sub:`في ${fmtNum(awaiting.length)} فواتير مع المندوبين`, onclick:"goTo('inDelivery')"}),
     kpiCard("إجمالي مبلغ المشتريات (كل الأصناف)", fmt(g.purchaseAmount), "wine"),
     kpiCard("إجمالي مبلغ المبيعات (كل الأصناف)", fmt(g.saleAmount), "teal"),
-    kpiCard("قيمة البضاعة في المخزون", fmt(g.stockValue), "wine"),
-    kpiCard("صافي المسحوب الشخصي غير المسدد", fmt(cw.remaining), "danger"),
     kpiCard("النواقص (صنف/لون بـ 0 أو قطعة) — اضغط للعرض", shortagesCount, "danger", {onclick:"goToShortages()"}),
     kpiCard("فواتير مبدئية معلقة مع المندوبين — اضغط للعرض", state.pendingInvoices.filter(i=>i.status==='pending'||i.status==='shortage').length, "gold", {onclick:"goTo('pending')"}),
   ].join("");
