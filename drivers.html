@@ -268,7 +268,8 @@ function render(){
         ${nonReceipt ? `<div style="font-size:11.5px;color:var(--danger);font-weight:700;margin-bottom:6px;">السبب: ${esc(inv.nonReceiptReason)}</div>` : ""}
         <div class="invoice-meta">
           📅 ${esc(inv.date)}<br>
-          📞 ${esc(inv.phone1||"-")}${inv.phone2?" / "+esc(inv.phone2):""} <button class="btn ghost" style="padding:2px 8px;font-size:10.5px;" onclick="copyPhone('${esc(inv.phone1||"").replace(/'/g,"\\'")}')">📋 نسخ</button><br>
+          📞 ${esc(inv.phone1||"-")} <button class="btn ghost" style="padding:2px 8px;font-size:10.5px;" onclick="copyPhone('${esc(inv.phone1||"").replace(/'/g,"\\'")}')">📋 نسخ</button><br>
+          ${inv.phone2 ? `📞 ${esc(inv.phone2)} <button class="btn ghost" style="padding:2px 8px;font-size:10.5px;" onclick="copyPhone('${esc(inv.phone2||"").replace(/'/g,"\\'")}')">📋 نسخ</button><br>` : ""}
           📍 ${inv.cityGroup==="other" && inv.otherCityName ? esc(inv.otherCityName)+" — ":""}${esc(inv.city||"-")}
           ${inv.zone ? `<br>🗺 ${esc(inv.zone)}` : ""}
           ${inv.notes ? `<br>📝 ${esc(inv.notes)}` : ""}
