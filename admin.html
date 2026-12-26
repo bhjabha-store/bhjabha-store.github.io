@@ -3677,7 +3677,8 @@ function renderSalesPage(){
       const editButtons = r.source==="فاتورة مبدئية" && !r.isCancelled
         ? `<button class="btn ghost" onclick="startResolvePending('${r.id}')">✏️ تعديل التسوية</button><button class="btn ghost" onclick="editPendingInvoice('${r.id}')">✎ تعديل كامل</button>`
         : "";
-      const cancelButton = r.source==="فاتورة مبدئية" && !r.isCancelled
+      // «إلغاء الطلبية» يشتغل على المرتجع الكامل بس، فما يبانش على الفواتير المباعة أو المرتجع الجزئي
+      const cancelButton = r.source==="فاتورة مبدئية" && !r.isCancelled && r.statusLabel==="مرتجعة بالكامل"
         ? `<button class="btn ghost" onclick="cancelOrder('${r.id}')" style="color:var(--danger);border-color:var(--danger);">❌ إلغاء الطلبية</button>`
         : "";
       const numberCell = r.isCancelled
