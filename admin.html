@@ -2009,20 +2009,22 @@ function invoiceFlowForAccount(key){
     inv.payments.forEach(p=>{ if(p.account===key) out += Number(p.amount)||0; });
   });
   state.salesInvoices.forEach(inv=>{
+    let feeTaken = false; // العمولة تنخصم مرة وحدة على الفاتورة كلها (الفواتير اللي تسوّت بعد التصليح)
     inv.payments.forEach(p=>{
       if(p.account===key){
         let amt = Number(p.amount)||0;
-        if(key==='card' && inv.cardFeeApplied) amt -= (Number(inv.cardFeeAmount)||0);
+        if(key==='card' && inv.cardFeeApplied && !(inv.cardFeeOnce && feeTaken)){ amt -= (Number(inv.cardFeeAmount)||0); feeTaken = true; }
         inn += amt;
       }
     });
   });
   state.pendingInvoices.forEach(inv=>{
     if(inv.status==="pending" || !inv.payments) return;
+    let feeTaken = false; // العمولة تنخصم مرة وحدة على الفاتورة كلها (الفواتير اللي تسوّت بعد التصليح)
     inv.payments.forEach(p=>{
       if(p.account===key){
         let amt = Number(p.amount)||0;
-        if(key==='card' && inv.cardFeeApplied) amt -= (Number(inv.cardFeeAmount)||0);
+        if(key==='card' && inv.cardFeeApplied && !(inv.cardFeeOnce && feeTaken)){ amt -= (Number(inv.cardFeeAmount)||0); feeTaken = true; }
         inn += amt;
       }
     });
@@ -2082,22 +2084,24 @@ function accountLedger(key){
     inv.payments.forEach(p=>{ if(p.account===key) push(inv.date, `فاتورة شراء #${inv.number}${inv.seller?" - "+inv.seller:""}`, -(Number(p.amount)||0)); });
   });
   state.salesInvoices.forEach(inv=>{
+    let feeTaken = false;
     inv.payments.forEach(p=>{
       if(p.account===key){
         let amt = Number(p.amount)||0;
         let label = `فاتورة بيع ${cityGroupLabel(inv.cityGroup)} #${inv.number}`;
-        if(key==='card' && inv.cardFeeApplied){ amt -= (Number(inv.cardFeeAmount)||0); label += ` (بعد خصم عمولة ${fmtNum(inv.cardFeeAmount)})`; }
+        if(key==='card' && inv.cardFeeApplied && !(inv.cardFeeOnce && feeTaken)){ amt -= (Number(inv.cardFeeAmount)||0); label += ` (بعد خصم عمولة ${fmtNum(inv.cardFeeAmount)})`; feeTaken = true; }
         push(inv.date, label, amt);
       }
     });
   });
   state.pendingInvoices.forEach(inv=>{
     if(inv.status==="pending" || !inv.payments) return;
+    let feeTaken = false;
     inv.payments.forEach(p=>{
       if(p.account===key){
         let amt = Number(p.amount)||0;
         let label = `فاتورة بيع ${cityGroupLabel(inv.cityGroup)} #${inv.number}`;
-        if(key==='card' && inv.cardFeeApplied){ amt -= (Number(inv.cardFeeAmount)||0); label += ` (بعد خصم عمولة ${fmtNum(inv.cardFeeAmount)})`; }
+        if(key==='card' && inv.cardFeeApplied && !(inv.cardFeeOnce && feeTaken)){ amt -= (Number(inv.cardFeeAmount)||0); label += ` (بعد خصم عمولة ${fmtNum(inv.cardFeeAmount)})`; feeTaken = true; }
         push(inv.resolvedDate||inv.date, label, amt);
       }
     });
@@ -2346,7 +2350,7 @@ function periodWindowKeys(mode){
 }
 function periodSeriesData(mode){
   const map = {};
-  const row = k=>{ if(!map[k]) map[k] = {orders:0, sales:0, profit:0, expenses:0, withdrawn:0, delivery:0, stDone:0, stPartial:0, stReturned:0, stCancelled:0}; return map[k]; };
+  const row = k=>{ if(!map[k]) map[k] = {orders:0, sales:0, profit:0, expenses:0, withdrawn:0, delivery:0, stDone:0, stPartial:0, stReturned:0, stCancelled:0, cardFees:0}; return map[k]; };
   const addSale = (date, catId, price, qty)=>{
     const k = periodKeyOf(date, mode); if(!k) return;
     const cat = state.categories.find(c=>c.id===catId); const avgP = cat ? catTotals(cat).avgP : 0;
@@ -2369,6 +2373,7 @@ function periodSeriesData(mode){
     else row(k).stDone++;
   });
   state.accounts.expenses.entries.forEach(e=>{ const k = periodKeyOf(e.date, mode); if(k) row(k).expenses += Number(e.amount)||0; });
+  cardCommissionEntries().forEach(e=>{ const k = periodKeyOf(e.date, mode); if(k){ const r = row(k); r.cardFees += e.amount; r.expenses += e.amount; } });
   state.accounts.cashWithdrawn.withdrawals.forEach(e=>{ const k = periodKeyOf(e.date, mode); if(k) row(k).withdrawn += Number(e.amount)||0; });
   state.accounts.delivery.entries.forEach(e=>{ const k = periodKeyOf(e.date, mode); if(k) row(k).delivery += Number(e.amount)||0; });
   return map;
@@ -2377,7 +2382,7 @@ function renderPeriodDashboard(){
   const mode = pdPeriodMode;
   const data = periodSeriesData(mode);
   const keys = periodWindowKeys(mode);
-  const zero = {orders:0, sales:0, profit:0, expenses:0, withdrawn:0, delivery:0, stDone:0, stPartial:0, stReturned:0, stCancelled:0};
+  const zero = {orders:0, sales:0, profit:0, expenses:0, withdrawn:0, delivery:0, stDone:0, stPartial:0, stReturned:0, stCancelled:0, cardFees:0};
   const get = k=>data[k]||zero;
   const cur = get(keys[0]), prev = get(keys[1]);
   const curName = mode==="day" ? "اليوم" : mode==="week" ? "هذا الأسبوع" : mode==="year" ? "هذه السنة" : "هذا الشهر";
@@ -2392,7 +2397,7 @@ function renderPeriodDashboard(){
   const net = r=>r.profit + r.delivery - r.expenses;
   const rows = keys.map(k=>{ const r = get(k); const n = net(r); return `<tr>
     <td>${esc(periodLabel(k,mode))}</td><td>${fmtNum(r.orders)}</td><td>${fmt(r.sales)}</td>
-    <td class="ledger-flow ${r.profit>=0?'pos':'neg'}">${fmt(r.profit)}</td><td>${fmt(r.delivery)}</td><td>${fmt(r.expenses)}</td><td>${fmt(r.withdrawn)}</td>
+    <td class="ledger-flow ${r.profit>=0?'pos':'neg'}">${fmt(r.profit)}</td><td>${fmt(r.delivery)}</td><td>${fmt(r.expenses)}${r.cardFees>0.0001?`<div style="font-size:10.5px;color:var(--muted);">منها عمولة بطاقة ${fmtNum(r.cardFees)}</div>`:""}</td><td>${fmt(r.withdrawn)}</td>
     <td class="ledger-flow ${n>=0?'pos':'neg'}" style="font-weight:800;">${fmt(n)}</td></tr>`; }).join("");
   const stTotal = r=>r.stDone + r.stPartial + r.stReturned + r.stCancelled;
   const stRows = keys.map(k=>{ const r = get(k); return `<tr>
@@ -2429,7 +2434,7 @@ function renderPeriodDashboard(){
     </div>
     <div class="section">
       <div class="section-title">📋 التفصيل (الأحدث أولاً)</div>
-      <div class="section-hint">المبيعات = ما سُوّي وبيع فعلاً. الربح = (سعر البيع − متوسط سعر الشراء الحالي) × الكمية. الصافي = ربح + توصيل − مصروفات (المسحوبات الشخصية لا تدخل الصافي). الأسبوع يبدأ يوم السبت.</div>
+      <div class="section-hint">المبيعات = ما سُوّي وبيع فعلاً. الربح = (سعر البيع − متوسط سعر الشراء الحالي) × الكمية. الصافي = ربح + توصيل − مصروفات (المصروفات تشمل عمولة البطاقة 1%، والمسحوبات الشخصية لا تدخل الصافي). الأسبوع يبدأ يوم السبت.</div>
       <div class="table-wrap"><table><thead><tr><th>الفترة</th><th>الطلبات</th><th>المبيعات</th><th>ربح الأصناف</th><th>التوصيل</th><th>المصروفات</th><th>المسحوبات</th><th>الصافي</th></tr></thead><tbody>${rows}</tbody></table></div>
     </div>
     ${statusHtml}`;
@@ -3265,7 +3270,7 @@ function dailyReportText(){
     `💰 مبيعات اليوم المسوّاة: ${fmtNum(d.sold)} د.ل (${fmtNum(d.soldQty)} قطعة)\n` +
     `📈 أرباح المبيعات: ${fmtNum(d.profit)} د.ل\n` +
     `🛵 التوصيل: ${fmtNum(d.delivery)} د.ل\n` +
-    `🧾 المصروفات: ${fmtNum(d.expenses)} د.ل\n` +
+    `🧾 المصروفات (مع عمولة البطاقة): ${fmtNum(d.expenses)} د.ل\n` +
     `✅ الصافي (ربح + توصيل − مصروفات): ${fmtNum(d.net)} د.ل\n\n` +
     `🆕 فواتير جديدة اليوم: ${fmtNum(d.newToday)}\n` +
     `⏳ مبدئية: ${fmtNum(d.pending)}\n🚚 قيد التسليم: ${fmtNum(d.inDelivery)}\n📦 مسلّمة بانتظار التسوية: ${fmtNum(d.delivered)}\n\n` +
@@ -4216,6 +4221,7 @@ async function finalizePendingInvoice(){
   pending.payments = resolveDraftPayments.slice();
   pending.cardFeeApplied = cardFeeApplied;
   pending.cardFeeAmount = cardFeeAmount;
+  pending.cardFeeOnce = true; // من توا: العمولة (1% من مجموع دفعات البطاقة) تنخصم مرة وحدة، حتى لو الدفع بالبطاقة على دفعتين
   pending.status = "resolved";
   pending.resolvedDate = pending.resolvedDate || pending.prevResolvedDate || todayStr(); // تعديل تسوية قديمة يحافظ على تاريخها الأصلي
   const returnedItems = pending.items.filter(it=>it.qty>it.soldQty).map(it=>`${itemFullLabel(it)}${it.color?" ("+it.color+")":""}: أُرجع ${fmtNum(it.qty-it.soldQty)} من ${fmtNum(it.qty)}`);
@@ -4812,9 +4818,20 @@ async function reopenMonthProfit(m){
   logActivity(`فك تثبيت شهر ${monthLabel(m)}`);
   await saveState(); render();
 }
+/* عمولة البطاقة التلقائية (1%) لكل فاتورة ودفعة مقدمة، بتاريخها — تدخل في المصروفات والصافي */
+function cardCommissionEntries(){
+  const out = [];
+  const add = (date, amt)=>{ amt = Number(amt)||0; if(amt>0.0001) out.push({date, amount: amt}); };
+  state.salesInvoices.forEach(inv=>{ if(inv.cardFeeApplied) add(inv.date, inv.cardFeeAmount); });
+  state.pendingInvoices.forEach(inv=>{
+    if(inv.status!=="pending" && inv.status!=="shortage" && inv.cardFeeApplied) add(inv.resolvedDate||inv.date, inv.cardFeeAmount);
+    (inv.prepayments||[]).forEach(p=>add(p.date, p.fee));
+  });
+  return out;
+}
 function monthlyProfitsLive(){
   const map = {};
-  const ensure = (m)=>{ if(!map[m]) map[m] = {sales:0, profit:0, qty:0, byCategory:{}, delivery:0, expenses:0}; return map[m]; };
+  const ensure = (m)=>{ if(!map[m]) map[m] = {sales:0, profit:0, qty:0, byCategory:{}, delivery:0, expenses:0, cardFees:0}; return map[m]; };
   const addItem = (dateStr, catId, price, qty)=>{
     const m = (dateStr||"").slice(0,7) || "";
     const cat = state.categories.find(c=>c.id===catId);
@@ -4848,6 +4865,10 @@ function monthlyProfitsLive(){
     const m = (e.date||"").slice(0,7) || "";
     ensure(m).expenses += Number(e.amount)||0;
   });
+  cardCommissionEntries().forEach(e=>{
+    const r = ensure((e.date||"").slice(0,7) || "");
+    r.cardFees += e.amount; r.expenses += e.amount;
+  });
   return map;
 }
 function monthLockCellHtml(m,row){
@@ -4879,7 +4900,7 @@ function renderMonthlyProfits(){
     <tr>
       <td>${monthLabel(m)}${monthLockCellHtml(m,row)}</td><td>${fmtNum(row.qty)}</td><td>${fmt(row.sales)}</td>
       <td class="ledger-flow ${row.profit>=0?'pos':'neg'}">${fmt(row.profit)}</td>
-      <td>${fmt(row.delivery)}</td><td>${fmt(row.expenses)}</td>
+      <td>${fmt(row.delivery)}</td><td>${fmt(row.expenses)}${(row.cardFees||0)>0.0001?`<div style="font-size:10.5px;color:var(--muted);">منها عمولة بطاقة ${fmtNum(row.cardFees)}</div>`:""}</td>
       <td class="ledger-flow ${net>=0?'pos':'neg'}" style="font-weight:800;">${fmt(net)}</td>
       <td><details><summary>تفاصيل الأصناف (${Object.keys(row.byCategory).length})</summary><ul>${catList}</ul></details></td>
     </tr>`;
@@ -4889,7 +4910,7 @@ function renderMonthlyProfits(){
     <div class="kpi-grid">
       <div class="kpi" style="--accent:var(--gold)"><div class="kpi-label">إجمالي ربح الأصناف</div><div class="kpi-value gold">${fmt(totalProfit)}</div></div>
       <div class="kpi" style="--accent:var(--teal)"><div class="kpi-label">إجمالي التوصيل</div><div class="kpi-value teal">${fmt(totalDelivery)}</div></div>
-      <div class="kpi" style="--accent:var(--danger)"><div class="kpi-label">إجمالي مصروفات المشروع</div><div class="kpi-value danger">${fmt(totalExpenses)}</div></div>
+      <div class="kpi" style="--accent:var(--danger)"><div class="kpi-label">إجمالي المصروفات (مع عمولة البطاقة)</div><div class="kpi-value danger">${fmt(totalExpenses)}</div></div>
       <div class="kpi" style="--accent:var(--gold)"><div class="kpi-label">الصافي الكلي (ربح + توصيل − مصروفات)</div><div class="kpi-value gold">${fmt(totalNet)}</div></div>
     </div>
     <div class="section">
@@ -6492,7 +6513,7 @@ function exportToExcel(){
       return {
         الشهر: monthLabel(m), "عدد القطع المباعة": Math.round(row.qty*100)/100,
         "إجمالي المبيعات": Math.round(row.sales*100)/100, "ربح الأصناف": Math.round(row.profit*100)/100,
-        التوصيل: Math.round(row.delivery*100)/100, المصروفات: Math.round(row.expenses*100)/100,
+        التوصيل: Math.round(row.delivery*100)/100, المصروفات: Math.round(row.expenses*100)/100, "منها عمولة بطاقة": Math.round((row.cardFees||0)*100)/100,
         الصافي: Math.round(net*100)/100
       };
     });
