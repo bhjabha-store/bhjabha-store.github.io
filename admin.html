@@ -2326,24 +2326,27 @@ function periodKeyOf(dateStr, mode){
   const d = (dateStr||"").slice(0,10); if(!d) return "";
   if(mode==="day") return d;
   if(mode==="month") return d.slice(0,7);
+  if(mode==="year") return d.slice(0,4);
   const dow = new Date(d+"T00:00:00Z").getUTCDay(); // 0=الأحد … 6=السبت — الأسبوع يبدأ السبت
   return dateAddDays(d, -((dow+1)%7));
 }
 function periodLabel(key, mode){
   if(mode==="day") return key;
   if(mode==="month") return monthLabel(key);
+  if(mode==="year") return key;
   return `${key} ← ${dateAddDays(key,6)}`;
 }
 function periodWindowKeys(mode){
   const today = todayStr(); const n = mode==="day" ? 14 : mode==="week" ? 10 : 12; const keys = [];
   if(mode==="day"){ for(let i=0;i<n;i++) keys.push(dateAddDays(today,-i)); }
   else if(mode==="week"){ const cur = periodKeyOf(today,"week"); for(let i=0;i<n;i++) keys.push(dateAddDays(cur,-7*i)); }
+  else if(mode==="year"){ const firstYear = +MIN_MONEY_DATE.slice(0,4); for(let y=+today.slice(0,4); y>=firstYear; y--) keys.push(String(y)); } // من هذي السنة لين 2022
   else { let y = +today.slice(0,4), m = +today.slice(5,7); for(let i=0;i<n;i++){ keys.push(`${y}-${String(m).padStart(2,"0")}`); m--; if(m===0){ m=12; y--; } } }
   return keys; // الأحدث أولاً
 }
 function periodSeriesData(mode){
   const map = {};
-  const row = k=>{ if(!map[k]) map[k] = {orders:0, sales:0, profit:0, expenses:0, withdrawn:0, delivery:0}; return map[k]; };
+  const row = k=>{ if(!map[k]) map[k] = {orders:0, sales:0, profit:0, expenses:0, withdrawn:0, delivery:0, stDone:0, stPartial:0, stReturned:0, stCancelled:0}; return map[k]; };
   const addSale = (date, catId, price, qty)=>{
     const k = periodKeyOf(date, mode); if(!k) return;
     const cat = state.categories.find(c=>c.id===catId); const avgP = cat ? catTotals(cat).avgP : 0;
@@ -2356,6 +2359,15 @@ function periodSeriesData(mode){
     if(inv.status==="resolved"){ const k = periodKeyOf(d, mode); if(k) row(k).orders++; }
     inv.items.forEach(it=>{ const q = it.soldQty||0; if(q>0) addSale(d, it.catId, Number(it.price)||0, q); });
   });
+  // عدد الفواتير حسب حالتها، بنفس تصنيف وتاريخ صفحة المبيعات (عرض بس)
+  allSalesRecordsForDisplay().forEach(r=>{
+    const k = periodKeyOf(r.date, mode); if(!k) return;
+    const c = salesRecordColor(r);
+    if(c==="red") row(k).stCancelled++;
+    else if(c==="orange") row(k).stReturned++;
+    else if(c==="yellow") row(k).stPartial++;
+    else row(k).stDone++;
+  });
   state.accounts.expenses.entries.forEach(e=>{ const k = periodKeyOf(e.date, mode); if(k) row(k).expenses += Number(e.amount)||0; });
   state.accounts.cashWithdrawn.withdrawals.forEach(e=>{ const k = periodKeyOf(e.date, mode); if(k) row(k).withdrawn += Number(e.amount)||0; });
   state.accounts.delivery.entries.forEach(e=>{ const k = periodKeyOf(e.date, mode); if(k) row(k).delivery += Number(e.amount)||0; });
@@ -2365,11 +2377,11 @@ function renderPeriodDashboard(){
   const mode = pdPeriodMode;
   const data = periodSeriesData(mode);
   const keys = periodWindowKeys(mode);
-  const zero = {orders:0, sales:0, profit:0, expenses:0, withdrawn:0, delivery:0};
+  const zero = {orders:0, sales:0, profit:0, expenses:0, withdrawn:0, delivery:0, stDone:0, stPartial:0, stReturned:0, stCancelled:0};
   const get = k=>data[k]||zero;
   const cur = get(keys[0]), prev = get(keys[1]);
-  const curName = mode==="day" ? "اليوم" : mode==="week" ? "هذا الأسبوع" : "هذا الشهر";
-  const prevName = mode==="day" ? "أمس" : mode==="week" ? "الأسبوع الماضي" : "الشهر الماضي";
+  const curName = mode==="day" ? "اليوم" : mode==="week" ? "هذا الأسبوع" : mode==="year" ? "هذه السنة" : "هذا الشهر";
+  const prevName = mode==="day" ? "أمس" : mode==="week" ? "الأسبوع الماضي" : mode==="year" ? "السنة الماضية" : "الشهر الماضي";
   const delta = (a,b)=>{ if(!b) return a? "جديد" : "—"; const p = Math.round((a-b)/Math.abs(b)*100); return (p>0?"▲ +":p<0?"▼ ":"") + p + "%"; };
   const kpi = (label, key, accent, bad)=>{
     const a = cur[key], b = prev[key]; const better = bad ? a<=b : a>=b;
@@ -2382,9 +2394,26 @@ function renderPeriodDashboard(){
     <td>${esc(periodLabel(k,mode))}</td><td>${fmtNum(r.orders)}</td><td>${fmt(r.sales)}</td>
     <td class="ledger-flow ${r.profit>=0?'pos':'neg'}">${fmt(r.profit)}</td><td>${fmt(r.delivery)}</td><td>${fmt(r.expenses)}</td><td>${fmt(r.withdrawn)}</td>
     <td class="ledger-flow ${n>=0?'pos':'neg'}" style="font-weight:800;">${fmt(n)}</td></tr>`; }).join("");
+  const stTotal = r=>r.stDone + r.stPartial + r.stReturned + r.stCancelled;
+  const stRows = keys.map(k=>{ const r = get(k); return `<tr>
+    <td>${esc(periodLabel(k,mode))}</td><td style="font-weight:800;">${fmtNum(stTotal(r))}</td><td>${fmtNum(r.stDone)}</td><td>${fmtNum(r.stPartial)}</td><td>${fmtNum(r.stReturned)}</td><td>${fmtNum(r.stCancelled)}</td></tr>`; }).join("");
+  const stCard = (label, val, accent)=>`<div class="kpi" style="--accent:var(--${accent})"><div class="kpi-label">${label} — ${curName}</div><div class="kpi-value ${accent==='teal'?'teal':accent==='gold'?'gold':accent==='danger'?'danger':''}">${fmtNum(val)}</div></div>`;
+  const statusHtml = `
+    <div class="section">
+      <div class="section-title">🧾 الفواتير حسب الحالة</div>
+      <div class="section-hint">نفس تصنيف صفحة المبيعات وتاريخها (تاريخ التسوية أو الإلغاء). الفواتير اللي لسه معلقة ما تدخلش هنا.</div>
+      <div class="kpi-grid">
+        ${stCard("كل الفواتير", stTotal(cur), "wine")}
+        ${stCard("مكتملة", cur.stDone, "teal")}
+        ${stCard("مرتجع جزئي", cur.stPartial, "gold")}
+        ${stCard("مرتجع كامل", cur.stReturned, "danger")}
+        ${stCard("ملغية", cur.stCancelled, "danger")}
+      </div>
+      <div class="table-wrap"><table><thead><tr><th>الفترة</th><th>كل الفواتير</th><th>مكتملة</th><th>مرتجع جزئي</th><th>مرتجع كامل</th><th>ملغية</th></tr></thead><tbody>${stRows}</tbody></table></div>
+    </div>`;
   const chron = keys.slice().reverse();
-  const lbl = chron.map(k=> mode==="day" ? k.slice(5) : mode==="week" ? k.slice(5) : monthLabel(k));
-  const tabs = [["day","يومي"],["week","أسبوعي"],["month","شهري"]].map(([m,t])=>`<div class="tab ${mode===m?'active':''}" onclick="setPeriodMode('${m}')">${t}</div>`).join("");
+  const lbl = chron.map(k=> mode==="day" ? k.slice(5) : mode==="week" ? k.slice(5) : mode==="year" ? k : monthLabel(k));
+  const tabs = [["day","يومي"],["week","أسبوعي"],["month","شهري"],["year","سنوي"]].map(([m,t])=>`<div class="tab ${mode===m?'active':''}" onclick="setPeriodMode('${m}')">${t}</div>`).join("");
   return `
     <div class="tabs" style="margin-bottom:14px;">${tabs}</div>
     <div class="kpi-grid">
@@ -2402,7 +2431,8 @@ function renderPeriodDashboard(){
       <div class="section-title">📋 التفصيل (الأحدث أولاً)</div>
       <div class="section-hint">المبيعات = ما سُوّي وبيع فعلاً. الربح = (سعر البيع − متوسط سعر الشراء الحالي) × الكمية. الصافي = ربح + توصيل − مصروفات (المسحوبات الشخصية لا تدخل الصافي). الأسبوع يبدأ يوم السبت.</div>
       <div class="table-wrap"><table><thead><tr><th>الفترة</th><th>الطلبات</th><th>المبيعات</th><th>ربح الأصناف</th><th>التوصيل</th><th>المصروفات</th><th>المسحوبات</th><th>الصافي</th></tr></thead><tbody>${rows}</tbody></table></div>
-    </div>`;
+    </div>
+    ${statusHtml}`;
 }
 
 /* ==================== DASHBOARD ==================== */
