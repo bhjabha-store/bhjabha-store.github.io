@@ -74,7 +74,10 @@ button, input, select, .nav-item, .cat-item, .tab{transition:background .15s eas
 .kpi::before{content:"";position:absolute;top:0;right:0;width:5px;height:100%;background:var(--accent,var(--wine));}
 .kpi-label{font-size:11.5px;color:var(--muted);margin-bottom:8px;}
 .kpi-value{font-size:19px;font-weight:800;color:var(--ink);}
-.kpi-value.gold{color:var(--gold);} .kpi-value.teal{color:var(--teal);} .kpi-value.danger{color:var(--danger);}
+.kpi-value.gold{color:var(--gold);} .kpi-value.teal{color:var(--teal);} .kpi-value.danger{color:var(--danger);} .kpi-value.green{color:var(--green);}
+.kpi.kpi-strong{background:var(--wine);border-color:var(--wine-dark);} .kpi.kpi-strong::before{background:var(--gold);}
+.kpi.kpi-strong .kpi-label{color:rgba(255,255,255,.85);} .kpi.kpi-strong .kpi-value{color:#fff;font-size:22px;}
+.kpi-sub{font-size:11px;color:var(--muted);margin-top:4px;}
 .section{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:18px 18px 20px;margin-bottom:20px;box-shadow:0 1px 4px rgba(43,38,32,.05);}
 .section-title{font-size:14.5px;font-weight:800;color:var(--ink);margin-bottom:4px;display:flex;align-items:center;gap:8px;}
 .section-hint{font-size:11.5px;color:var(--muted);margin-bottom:14px;}
@@ -2472,26 +2475,29 @@ function renderDashboard(){
   // الصافي الكلي بنفس أرقام المربعات اللي جنبه: إجمالي الأرباح + التوصيل − المصروفات − عمولة البطاقة 1%
   const homeCardFees = cardCommissionEntries().reduce((s,e)=>s+e.amount,0);
   const homeNet = g.profit + deliveryTotal() - expensesTotal() - homeCardFees;
-  const kpis = [
-    ["إجمالي مبلغ المشتريات (كل الأصناف)", fmt(g.purchaseAmount), "wine"],
-    ["إجمالي مبلغ المبيعات (كل الأصناف)", fmt(g.saleAmount), "teal"],
-    ["إجمالي الأرباح", fmt(g.profit), "gold"],
-    ["التوصيل (اللي دخل حساباتك)", fmt(deliveryTotal()), "teal"],
-    ["الصافي الكلي (أرباح + توصيل − مصروفات وعمولة البطاقة)", fmt(homeNet), "gold"],
-    ["قيمة البضاعة في المخزون", fmt(g.stockValue), "wine"],
-    ["إجمالي مصروفات المشروع", fmt(expensesTotal()), "danger"],
-    ["صافي المسحوب الشخصي غير المسدد", fmt(cw.remaining), "danger"],
-  ];
-  const kpiHtml = kpis.map(([label,val,accent])=>`
-    <div class="kpi" style="--accent:var(--${accent==='danger'?'danger':accent})">
-      <div class="kpi-label">${label}</div><div class="kpi-value ${accent==='gold'?'gold':accent==='teal'?'teal':accent==='danger'?'danger':''}">${val}</div>
-    </div>`).join("") + `
-    <div class="kpi" style="--accent:var(--danger);cursor:pointer;" onclick="goToShortages()">
-      <div class="kpi-label">النواقص (صنف/لون بـ 0 أو قطعة) — اضغط للعرض</div><div class="kpi-value danger">${shortagesCount}</div>
-    </div>
-    <div class="kpi" style="--accent:var(--gold);cursor:pointer;" onclick="goTo('pending')">
-      <div class="kpi-label">فواتير مبدئية معلقة مع المندوبين — اضغط للعرض</div><div class="kpi-value gold">${state.pendingInvoices.filter(i=>i.status==='pending'||i.status==='shortage').length}</div>
+  // مبلغ قيد التسوية: فواتير طالعة مع المندوبين (قيد التسليم أو مسلّمة) ولسه ما تسوّتش — قيمة البضاعة ناقص الدفعة المقدمة
+  const awaiting = state.pendingInvoices.filter(i=>(i.status==='pending'||i.status==='shortage') && (i.deliveryStage==='in_delivery'||i.deliveryStage==='delivered'));
+  const awaitingAmount = awaiting.reduce((s,i)=>s + Math.max(0,(Number(i.totalAmount)||0) - invoicePrepaidTotal(i)),0);
+  const kpiCard = (label, val, color, opts={})=>`
+    <div class="kpi${opts.strong?' kpi-strong':''}" style="--accent:var(--${color})${opts.onclick?';cursor:pointer;':''}"${opts.onclick?` onclick="${opts.onclick}"`:''}>
+      <div class="kpi-label">${label}</div><div class="kpi-value ${opts.strong?'':color}">${val}</div>${opts.sub?`<div class="kpi-sub">${opts.sub}</div>`:''}
     </div>`;
+  // الصف الأول يتقرا كيف المعادلة: الأرباح + التوصيل − المصروفات = الصافي
+  const kpiTopHtml = [
+    kpiCard("إجمالي الأرباح", fmt(g.profit), "green"),
+    kpiCard("التوصيل (اللي دخل حساباتك)", fmt(deliveryTotal()), "green"),
+    kpiCard("إجمالي مصروفات المشروع", fmt(expensesTotal()), "danger", {sub: homeCardFees>0.0001 ? `وعمولة البطاقة ${fmtNum(homeCardFees)}` : ""}),
+    kpiCard("الصافي الكلي (أرباح + توصيل − مصروفات وعمولة البطاقة)", fmt(homeNet), "wine", {strong:true}),
+  ].join("");
+  const kpiHtml = [
+    kpiCard("مبلغ قيد التسوية — اضغط للعرض", fmt(awaitingAmount), "gold", {sub:`في ${fmtNum(awaiting.length)} فواتير مع المندوبين`, onclick:"goTo('inDelivery')"}),
+    kpiCard("إجمالي مبلغ المشتريات (كل الأصناف)", fmt(g.purchaseAmount), "wine"),
+    kpiCard("إجمالي مبلغ المبيعات (كل الأصناف)", fmt(g.saleAmount), "teal"),
+    kpiCard("قيمة البضاعة في المخزون", fmt(g.stockValue), "wine"),
+    kpiCard("صافي المسحوب الشخصي غير المسدد", fmt(cw.remaining), "danger"),
+    kpiCard("النواقص (صنف/لون بـ 0 أو قطعة) — اضغط للعرض", shortagesCount, "danger", {onclick:"goToShortages()"}),
+    kpiCard("فواتير مبدئية معلقة مع المندوبين — اضغط للعرض", state.pendingInvoices.filter(i=>i.status==='pending'||i.status==='shortage').length, "gold", {onclick:"goTo('pending')"}),
+  ].join("");
   const barsHtml = all.map(({cat,t})=>`
     <div class="bar-row"><div class="bar-name">${esc(cat.name)}</div>
       <div class="bar-track"><div class="bar-fill" style="width:${Math.max(4,(t.profit/maxProfit*100))}%"></div></div>
@@ -2517,6 +2523,7 @@ function renderDashboard(){
 
   return `
     ${balCards}
+    <div class="kpi-grid">${kpiTopHtml}</div>
     <div class="kpi-grid">${kpiHtml}</div>
     ${purchaseListCardHtml()}
     <div class="two-col">
