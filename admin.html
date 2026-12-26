@@ -780,7 +780,7 @@ function correctDeliveryFeeAmount(id){
   if(!inv) return;
   const newAmount = parseFloat(document.getElementById("rs_delivery_fee_correction").value);
   if(!newAmount || newAmount<0){ alert("أدخل قيمة صحيحة (0 أو أكثر)"); return; }
-  const entry = state.accounts.delivery.entries.find(e=>e.invoiceNumber===inv.number && e.cityGroup===inv.cityGroup);
+  const entry = state.accounts.delivery.entries.find(e=>e.invoiceId && e.invoiceId===inv.id) || state.accounts.delivery.entries.find(e=>!e.invoiceId && e.invoiceNumber===inv.number && e.cityGroup===inv.cityGroup);
   if(!entry){ alert("تعذّر العثور على قيد التوصيل الأصلي لهذه الفاتورة في الحسابات — قد يكون حُذف يدوياً."); return; }
   const oldAmount = entry.amount;
   entry.amount = newAmount;
@@ -1502,6 +1502,21 @@ function isOddDate(d){
   return d.slice(0,10) < MIN_MONEY_DATE;
 }
 function fmtDate(d){ return isOddDate(d) ? ("⚠ " + d + " (تاريخ غلط)") : (d || "-"); }
+/* القيمة لازم تكون رقم أكبر من صفر */
+function checkPositiveAmount(amount){
+  if(typeof amount!=="number" || !isFinite(amount) || amount<=0){ alert("القيمة لازم تكون رقم أكبر من صفر. لو تبي تنقّص، استعمل السحب أو المصروف أو الخروج من الحساب."); return false; }
+  return true;
+}
+/* ينبّه لو الحركة بتخلّي رصيد الحساب بالسالب */
+async function confirmBalanceAfter(account, amount){
+  if(!account || !state.accounts[account] || !state.accounts[account].base) return true;
+  const bal = accountBalance(account);
+  const after = Math.round((bal - amount)*100)/100;
+  if(after < -0.009){
+    return await showCustomConfirm(`رصيد حساب "${ACCOUNT_LABELS[account]}" حيولّي بالسالب:\n${fmtNum(bal)} - ${fmtNum(amount)} = ${fmtNum(after)}\n\nمتأكد إن القيمة والحساب صحاح؟`);
+  }
+  return true;
+}
 /* يتأكد من تاريخ أي حركة فلوس قبل ما تنسجّل */
 async function checkMoneyDate(date, opts){
   opts = opts || {};
@@ -3365,7 +3380,7 @@ function saveDraftRowEdit(kind){
 function addDraftPurchasePayment(){
   const account = document.getElementById("pu_pay_account").value;
   const amount = parseFloat(document.getElementById("pu_pay_amount").value);
-  if(!amount){ alert("يرجى إدخال قيمة الدفع"); return; }
+  if(!checkPositiveAmount(amount)) return;
   puDraftPayments.push({account, amount});
   render();
 }
@@ -3686,6 +3701,7 @@ async function savePendingInvoice(){
     const inv = state.pendingInvoices.find(i=>i.id===editingPendingId);
     if(inv){
       const wasSettled = inv.status==="resolved" || inv.status==="returned";
+      const oldDeliveryPrice = Number(inv.deliveryPrice)||0;
       if(wasSettled){
         inv.items.forEach(oldIt=>{
           const sold = oldIt.soldQty||0;
@@ -3702,12 +3718,27 @@ async function savePendingInvoice(){
       inv.totalAmount = pdDraftTotal();
       const check = checkPendingStockAvailability(inv.items);
       inv.status = check.ok ? "pending" : "shortage";
+      // السعر الجديد للتوصيل يمشي مع تسوية المندوب لو موجودة، باش التسوية الجاية تاخذه
+      if(Math.abs((Number(deliveryPrice)||0) - oldDeliveryPrice) > 0.009 && inv.courierResolution){
+        inv.courierResolution.deliveryPriceFinal = Number(deliveryPrice)||0;
+      }
       if(wasSettled){
         inv.payments = [];
         inv.cardFeeApplied = false;
         inv.cardFeeAmount = 0;
         inv.resolvedDate = null;
         inv.returnedNote = "";
+        // الفاتورة رجعت «معلقة» ومبيعاتها طلعت من الحسابات، فقيمة توصيلها تطلع معاها وترجع تنضاف بالقيمة الصحيحة وقت التسوية الجديدة
+        if(inv.deliveryAccountAssigned){
+          const dl = state.accounts.delivery.entries;
+          let di = dl.findIndex(e=>e.invoiceId && e.invoiceId===inv.id);
+          if(di<0){ for(let k=dl.length-1;k>=0;k--){ const e=dl[k]; if(!e.invoiceId && e.invoiceNumber===inv.number && e.cityGroup===inv.cityGroup){ di=k; break; } } }
+          if(di>=0){
+            const removed = dl.splice(di,1)[0];
+            logActivity(`تعديل كامل للفاتورة #${inv.number}: طلعت قيمة توصيلها (${fmtNum(removed.amount)}) من حساب "${ACCOUNT_LABELS[removed.account||"cash"]}"، وترجع تنضاف بالقيمة الصحيحة وقت التسوية`);
+          }
+          inv.deliveryAccountAssigned = null;
+        }
         logActivity(`تعديل كامل للفاتورة ${cityGroupLabel(inv.cityGroup)} #${inv.number} بعد التسوية — رجعت "معلقة" وتحتاج تسوية جديدة`);
       } else {
         logActivity(`تعديل الفاتورة ${cityGroupLabel(inv.cityGroup)} #${inv.number}${check.ok?"":" (بها نواقص في المخزون)"}`);
@@ -3913,7 +3944,7 @@ async function cancelOrder(id){
   const effectiveFee = (inv.courierResolution && inv.courierResolution.deliveryPriceFinal) ? inv.courierResolution.deliveryPriceFinal : inv.deliveryPrice;
   if(wasDispatched && feeGoesToAccount && effectiveFee>0 && !inv.deliveryAccountAssigned){
     if(await showCustomConfirm(`هل استُلمت قيمة التوصيل (${fmtNum(effectiveFee)}) من الزبون رغم إلغاء الطلبية؟ إذا نعم ستُضاف الآن لحساب الكاش (يمكنك تحويلها لحساب آخر لاحقاً من صفحة الحسابات).`)){
-      state.accounts.delivery.entries.push({date: todayStr(), amount: effectiveFee, account: "cash", invoiceNumber: inv.number, cityGroup: inv.cityGroup});
+      state.accounts.delivery.entries.push({date: todayStr(), amount: effectiveFee, account: "cash", invoiceNumber: inv.number, cityGroup: inv.cityGroup, invoiceId: inv.id});
       inv.deliveryAccountAssigned = "cash";
       logActivity(`إضافة قيمة توصيل الفاتورة الملغية #${inv.number} (${fmtNum(effectiveFee)}) إلى حساب "كاش"`);
     }
@@ -4045,7 +4076,7 @@ function creditPendingDeliveryFee(pending){
   const deliveryGoesToAccount = pending.courierType !== "rep" && pending.courierType !== "company";
   const amountToCredit = (effectiveDeliveryPrice>0 && resolveDeliveryAmount>0) ? resolveDeliveryAmount : effectiveDeliveryPrice;
   if(effectiveDeliveryPrice>0 && !pending.deliveryAccountAssigned && resolveDeliveryAccount && deliveryGoesToAccount){
-    state.accounts.delivery.entries.push({date: pending.resolvedDate, amount: amountToCredit, account: resolveDeliveryAccount, invoiceNumber: pending.number, cityGroup: pending.cityGroup});
+    state.accounts.delivery.entries.push({date: pending.resolvedDate, amount: amountToCredit, account: resolveDeliveryAccount, invoiceNumber: pending.number, cityGroup: pending.cityGroup, invoiceId: pending.id});
     pending.deliveryAccountAssigned = resolveDeliveryAccount;
     pending.deliveryPrice = amountToCredit;
     logActivity(`إضافة قيمة توصيل الفاتورة #${pending.number} (${fmtNum(amountToCredit)}) إلى حساب "${ACCOUNT_LABELS[resolveDeliveryAccount]}"`);
@@ -5131,9 +5162,10 @@ async function addInternalTransfer(){
   const amount = parseFloat(document.getElementById("tr_amount").value);
   const date = document.getElementById("tr_date").value || todayStr();
   const notes = document.getElementById("tr_notes").value;
-  if(!amount){ alert("يرجى إدخال المبلغ"); return; }
-  if(!(await checkMoneyDate(date))) return;
+  if(!checkPositiveAmount(amount)) return;
   if(fromAccount===toAccount){ alert("يرجى اختيار حسابين مختلفين"); return; }
+  if(!(await checkMoneyDate(date))) return;
+  if(!(await confirmBalanceAfter(fromAccount, amount))) return;
   state.internalTransfers.push({id:"trf_"+Date.now()+Math.random().toString(36).slice(2,6), date, fromAccount, toAccount, amount, notes});
   logActivity(`تحويل ${fmtNum(amount)} من "${ACCOUNT_LABELS[fromAccount]}" إلى "${ACCOUNT_LABELS[toAccount]}"`);
   saveState(); render();
@@ -5166,11 +5198,12 @@ async function addManualEntry(accKey, subKey, fieldIds){
     entry[fid] = (fid==='amount') ? (parseFloat(val)||0) : val;
     if(fid==='amount') amount = entry[fid];
   });
-  if(!amount){ alert("يرجى إدخال القيمة"); return; }
+  if(!checkPositiveAmount(amount)) return;
   if(fieldIds.includes('date')){
     if(!entry.date) entry.date = todayStr();
     if(!(await checkMoneyDate(entry.date))) return;
   }
+  if((subKey==="outgoing" || subKey==="fees") && !(await confirmBalanceAfter(accKey, amount))) return;
   acc[subKey].push(entry);
   logActivity(`إضافة عملية (${amount}) إلى حساب "${ACCOUNT_LABELS[accKey]}"`);
   saveState(); render();
@@ -5259,7 +5292,7 @@ async function addDelivery(){
   if(!(await checkMoneyDate(date))) return;
   const amount = parseFloat(document.getElementById("dv_amount").value);
   const account = document.getElementById("dv_account").value;
-  if(!amount){ alert("يرجى إدخال القيمة"); return; }
+  if(!checkPositiveAmount(amount)) return;
   state.accounts.delivery.entries.push({date, amount, account});
   logActivity(`إضافة عملية توصيل بقيمة ${amount} إلى حساب "${ACCOUNT_LABELS[account]}"`);
   saveState(); render();
@@ -5315,8 +5348,9 @@ async function addExpense(){
   const type = document.getElementById("ex_type").value;
   const amount = parseFloat(document.getElementById("ex_amount").value);
   const account = document.getElementById("ex_account").value;
-  if(!amount){ alert("يرجى إدخال القيمة"); return; }
+  if(!checkPositiveAmount(amount)) return;
   if(!(await checkMoneyDate(date))) return;
+  if(!(await confirmBalanceAfter(account, amount))) return;
   state.accounts.expenses.entries.push({date, type, amount, account});
   logActivity(`إضافة مصروف (${amount}) من حساب "${ACCOUNT_LABELS[account]}"`);
   saveState(); render();
@@ -5383,8 +5417,9 @@ async function addWithdrawal(){
   const amount = parseFloat(document.getElementById("cw_amount").value);
   const notes = document.getElementById("cw_notes").value;
   const account = document.getElementById("cw_account").value;
-  if(!amount){ alert("يرجى إدخال القيمة"); return; }
+  if(!checkPositiveAmount(amount)) return;
   if(!(await checkMoneyDate(date))) return;
+  if(!(await confirmBalanceAfter(account, amount))) return;
   state.accounts.cashWithdrawn.withdrawals.push({date, amount, notes, account});
   logActivity(`سحب شخصي ${amount} من حساب "${ACCOUNT_LABELS[account]}"`);
   saveState(); render();
@@ -5394,7 +5429,7 @@ async function addRepayment(){
   const amount = parseFloat(document.getElementById("rp_amount").value);
   const notes = document.getElementById("rp_notes").value;
   const account = document.getElementById("rp_account").value;
-  if(!amount){ alert("يرجى إدخال القيمة"); return; }
+  if(!checkPositiveAmount(amount)) return;
   if(!(await checkMoneyDate(date))) return;
   state.accounts.cashWithdrawn.repayments.push({date, amount, notes, account});
   logActivity(`سداد قيمة ${amount} إلى حساب "${ACCOUNT_LABELS[account]}"`);
