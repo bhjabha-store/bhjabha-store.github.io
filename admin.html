@@ -215,7 +215,7 @@ details ul{margin:6px 0 0;padding-right:16px;font-size:12px;color:var(--muted);}
 .invoice-modal-box .inv-table td, .invoice-modal-box .inv-table th{white-space:normal;}
 .invoice-modal-box .inv-table td:not(:first-child), .invoice-modal-box .inv-table th:not(:first-child){white-space:nowrap;}
 @media (max-width:600px){ .invoice-modal-box{padding:14px 12px;} .invoice-modal-box .inv-table td, .invoice-modal-box .inv-table th{padding:4px 4px !important;} }
-.inv-return-note{margin-top:12px;padding:10px 12px;border:1px solid #E9E1D3;border-radius:10px;background:#FBF7F1;font-size:12.5px;line-height:1.8;color:#5a4f44;}
+.inv-return-note{white-space:pre-line;margin-top:12px;padding:10px 12px;border:1px solid #E9E1D3;border-radius:10px;background:#FBF7F1;font-size:12.5px;line-height:1.8;color:#5a4f44;}
 .inv-pay-lines{display:flex;flex-wrap:wrap;gap:4px 24px;margin-top:6px;}
 .inv-pay-lines div{font-weight:800;font-size:13.5px;color:#222;}
 .phone-copy{padding:1px 7px !important;min-height:0 !important;font-size:11px !important;margin-inline-start:4px;}
@@ -1578,7 +1578,7 @@ function statusColorBadge(color, label){
 }
 
 const STORE_NAME = "متجر بحجابها";
-const INVOICE_RETURN_NOTE = "زبونتنا الكريمة 🤍 عند طلب أكثر من قطعة، يكون الاختيار باللون فقط دون تجربة أو قياس، وتُرجَع الأخرى كما وصلت. بعد الاستلام والدفع ومغادرة المندوب، لا يمكن الإرجاع أو الاستبدال.";
+const INVOICE_RETURN_NOTE = "زبونتنا الكريمة 🤍 في حال طلبتِ أكثر من شاربة للاختيار بينها، يحق لكِ اختيار اللون بالنظر فقط، دون قياس الشاربة، على أن تبقى التي ترغبين في إرجاعها كما وصلتكِ.\nوبعد الاستلام والدفع ومغادرة المندوب، لا يمكن إرجاع أو استبدال أي قطعة.";
 /* زر نسخ رقم الهاتف (ما يطلعش في الطباعة ولا في صورة الفاتورة) */
 function phoneCopyBtnHtml(phone){
   const ph = String(phone||"").trim();
@@ -1658,7 +1658,7 @@ function showInvoiceModal(title, metaLines, headerCells, bodyRowsHtml, totalLine
   const content = `
     <div style="zoom:${zoom};">
     <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
-      <div style="font-size:16px;color:#7C2D42;font-weight:800;">${esc(STORE_NAME)}</div>
+      <div style="display:flex;align-items:center;gap:8px;"><img src="invoice-logo.png" alt="" width="44" height="44" style="width:44px;height:44px;border-radius:50%;"><div style="font-size:16px;color:#7C2D42;font-weight:800;">${esc(STORE_NAME)}</div></div>
       <div style="font-size:14px;font-weight:700;color:#444;">${esc(title)}</div>
     </div>
     ${metaHtml}
