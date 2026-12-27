@@ -5782,6 +5782,7 @@ function buildCourierInvoicesData(){
     id: inv.id, number: inv.number, cityGroup: inv.cityGroup,
     date: inv.date, phone1: inv.phone1, phone2: inv.phone2, city: inv.city, otherCityName: inv.otherCityName, otherZone: inv.otherZone, notes: inv.notes,
     zone: inv.zone, deliveryPrice: inv.deliveryPrice,
+    lastCourierActionId: inv.lastCourierActionId || "", // آخر حركة من المندوب استلمتها المنظومة: البوابة توقف تعرض نسختها لما تشوفها
     courierType: inv.courierType, courierName: inv.courierName,
     deliveryStage: inv.deliveryStage,
     courierResolution: inv.courierResolution,
@@ -5814,12 +5815,14 @@ async function autoPublishCourierInvoices(){
 async function syncCourierSettlements(silent){
   if(!supabaseClient){ if(!silent) alert("يجب الاتصال بقاعدة البيانات السحابية أولاً."); return; }
   try{
-    const { data, error } = await supabaseClient.from("courier_settlements").select("*").eq("status","new");
+    const { data, error } = await supabaseClient.from("courier_settlements").select("*").eq("status","new").order("created_at", { ascending: true }); // بترتيب الوقت: تسوية وبعدها إلغاء تتطبق بنفس الترتيب
     if(error) throw error;
-    let appliedCount = 0;
+    let appliedCount = 0, markCount = 0;
     const handledIds = [];
     for(const row of (data||[])){
       const sd = row.settlement_data || {};
+      const target = state.pendingInvoices.find(i=>i.id===row.invoice_id);
+      if(target && target.lastCourierActionId!==row.id){ target.lastCourierActionId = row.id; markCount++; }
       if(sd.cancelled){
         const inv = state.pendingInvoices.find(i=>i.id===row.invoice_id && i.deliveryStage==="delivered");
         if(inv){
@@ -5845,7 +5848,7 @@ async function syncCourierSettlements(silent){
       }
       handledIds.push(row.id);
     }
-    if(appliedCount>0){
+    if(appliedCount>0 || markCount>0){
       // نعلّموا التسوية «انستلمت» بس بعد ما تنحفظ فعلاً في السحابة، باش لو تقفّلت الصفحة أو فشل الحفظ ترجع تنستلم المرة الجاية
       saveState();
       const saved = await flushSaveState();
@@ -5858,7 +5861,7 @@ async function syncCourierSettlements(silent){
     for(const id of handledIds){
       await supabaseClient.from("courier_settlements").update({status:"processed"}).eq("id", id);
     }
-    if(appliedCount>0){ await autoPublishCourierInvoices(); }
+    if(appliedCount>0 || markCount>0){ await autoPublishCourierInvoices(); }
     render();
     if(!silent) alert(appliedCount>0 ? `تم استلام ${appliedCount} تحديث جديد من المندوبين ✅` : "لا توجد تحديثات جديدة من المندوبين حالياً");
   }catch(e){
@@ -6043,6 +6046,7 @@ async function catchUpCourierReturns(){
       if(inv){
         const newReason = row.returned ? (row.delivery_fee_note || "عدم استلام الزبون") : "";
         if(inv.nonReceiptReason !== newReason){ inv.nonReceiptReason = newReason; changed = true; }
+        if(inv.lastCourierActionId !== row.id){ inv.lastCourierActionId = row.id; changed = true; }
       }
     });
     if(changed){ await saveState(); render(); await autoPublishCourierInvoices(); }
@@ -6058,6 +6062,7 @@ function setupCourierReturnsRealtime(){
         const inv = state.pendingInvoices.find(i=>i.id===row.invoice_id);
         if(inv){
           inv.nonReceiptReason = row.returned ? (row.delivery_fee_note || "عدم استلام الزبون") : "";
+          inv.lastCourierActionId = row.id;
           logActivity(`${row.returned?"إشعار عدم استلام الزبون":"إلغاء إشعار عدم الاستلام"} من المندوب للفاتورة #${inv.number}`);
           saveState();
           render();
