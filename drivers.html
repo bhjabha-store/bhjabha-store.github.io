@@ -164,6 +164,8 @@ function saveOverride(invoiceId, patch){
   overrides[invoiceId] = Object.assign({}, overrides[invoiceId], patch, {savedAt: Date.now()});
   setOverrides(overrides);
 }
+// وقت الحركة من رقمها (cs_ أو crt_ وبعدها الوقت بالمللي ثانية)
+function courierActionTime(id){ const m = String(id||"").match(/^[a-z]+_(\d{13})/); return m ? Number(m[1]) : 0; }
 function applyOverrides(){
   const overrides = getOverrides();
   const EXPIRY_MS = 6 * 60 * 60 * 1000; // 6 hours — long enough to survive admin being offline for a while, short enough to not fight a later legitimate admin action forever
@@ -180,7 +182,9 @@ function applyOverrides(){
       delete overrides[invId]; changed = true;
       return;
     }
-    const serverCaughtUp =
+    // المنظومة استلمت حركة المندوب هذي (أو حركة بعدها): نسختها هي الصح، حتى لو صاحب المتجر بدّل بعدها
+    const serverProcessed = !!ov.actionId && !!inv.lastCourierActionId && courierActionTime(inv.lastCourierActionId) >= courierActionTime(ov.actionId);
+    const serverCaughtUp = serverProcessed ||
       (ov.deliveryStage===undefined || inv.deliveryStage===ov.deliveryStage) &&
       (ov.nonReceiptReason===undefined || inv.nonReceiptReason===ov.nonReceiptReason);
     if(serverCaughtUp){
@@ -373,7 +377,7 @@ async function submitNonReceipt(invId){
       ()=>supabaseClient.from("courier_returns").insert({ id, invoice_id: invId, returned: true, delivery_fee_note: reason }));
     const inv = courierData.invoices.find(i=>i.id===invId);
     if(inv) inv.nonReceiptReason = reason;
-    saveOverride(invId, {nonReceiptReason: reason});
+    saveOverride(invId, {nonReceiptReason: reason, actionId: id});
     nonReceiptPromptId = null;
     render();
     // إشعار تيليجرام يُرسل الآن من قاعدة البيانات (store-orders.sql) — لا يُرسل من هنا
@@ -388,7 +392,7 @@ async function revertNonReceiptCourier(invId){
       ()=>supabaseClient.from("courier_returns").insert({ id, invoice_id: invId, returned: false, delivery_fee_note: "" }));
     const inv = courierData.invoices.find(i=>i.id===invId);
     if(inv) inv.nonReceiptReason = "";
-    saveOverride(invId, {nonReceiptReason: ""});
+    saveOverride(invId, {nonReceiptReason: "", actionId: id});
     render();
   }catch(e){
     alert("تعذّر التراجع: " + (e && e.message ? e.message : e));
@@ -592,7 +596,7 @@ async function cancelSettlementCourier(invId){
       ()=>supabaseClient.from("courier_settlements").insert({ id, invoice_id: invId, settlement_data: {cancelled:true}, status: "new" }));
     inv.deliveryStage = "in_delivery";
     inv.courierResolution = null;
-    saveOverride(invId, { deliveryStage: "in_delivery", courierResolution: null });
+    saveOverride(invId, { deliveryStage: "in_delivery", courierResolution: null, actionId: id });
     settlingId = null;
     activeTab = "in_delivery";
     render();
@@ -627,7 +631,7 @@ async function submitSettlement(invId){
       inv.deliveryStage = "delivered";
       inv.courierResolution = { items: settlementData.items, payments: settlementData.payments, deliveryPriceFinal: settlementData.deliveryPriceFinal };
     }
-    saveOverride(invId, { deliveryStage: "delivered", courierResolution: settlementData });
+    saveOverride(invId, { deliveryStage: "delivered", courierResolution: settlementData, actionId: id });
     settlingId = null;
     activeTab = "delivered";
     render();
