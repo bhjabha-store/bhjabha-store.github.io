@@ -33,6 +33,7 @@ body{background:var(--surface);color:var(--text);font-family:Tahoma,"Segoe UI","
 .btn.secondary{background:var(--teal);}
 .btn.gold{background:var(--gold);}
 .btn.ghost{background:transparent;color:var(--muted);border:1px solid var(--border);font-size:12px;padding:7px 12px;}
+.btn:disabled{opacity:.45;cursor:not-allowed;}
 .invoice-card{border:1px solid var(--border);border-radius:12px;padding:14px;margin-bottom:12px;}
 .invoice-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;}
 .invoice-badge{background:var(--wine-soft);color:var(--wine-dark);border-radius:8px;padding:3px 10px;font-size:12px;font-weight:700;}
@@ -52,6 +53,26 @@ td{padding:6px;border-bottom:1px solid var(--border);}
 .qty-row input{width:70px;padding:6px;border:1px solid var(--border);border-radius:6px;text-align:center;}
 .pay-line{display:flex;justify-content:space-between;align-items:center;padding:6px 0;font-size:12.5px;border-bottom:1px solid var(--border);}
 .pay-line button{background:none;border:none;color:var(--danger);cursor:pointer;font-size:14px;}
+.piece-list{display:flex;flex-direction:column;gap:8px;margin:10px 0;}
+.piece{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:stretch;}
+.piece .info-text{grid-column:1/-1;}
+.price-btn{position:relative;border:2px solid var(--border);background:#fff;border-radius:12px;padding:12px 6px;font-family:inherit;font-size:22px;font-weight:800;color:var(--text);cursor:pointer;min-height:60px;}
+.price-btn.on{background:var(--wine);border-color:var(--wine);color:#fff;}
+.price-btn.on::after{content:"✓";position:absolute;top:4px;left:8px;font-size:13px;}
+.info-btn{background:#fff;border:1px solid var(--border);border-radius:12px;color:var(--teal);font-weight:700;font-family:inherit;font-size:13px;padding:6px 12px;cursor:pointer;min-height:60px;}
+.info-text{font-size:12px;color:var(--text);background:#fff;border:1px solid var(--border);border-radius:8px;padding:6px 8px;line-height:1.6;}
+.sum-box{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0;}
+.sum-box div{background:#fff;border:1px solid var(--border);border-radius:10px;padding:8px 10px;font-size:12px;color:var(--muted);}
+.sum-box b{display:block;font-size:20px;color:var(--text);}
+.sum-box .ret b{color:var(--orange);}
+.pay-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;}
+.pay-grid label{font-size:12.5px;color:var(--muted);display:block;margin-bottom:4px;}
+.pay-grid input{width:100%;padding:10px 6px;border:1px solid var(--border);border-radius:8px;font-size:16px;text-align:center;font-family:inherit;background:#fff;}
+.quick-pay{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0;}
+.quick-pay .btn{flex:1;}
+.pay-check{border-radius:8px;padding:9px 10px;font-size:13px;font-weight:700;margin:8px 0;}
+.pay-check.ok{background:var(--green-soft);color:var(--green);}
+.pay-check.bad{background:var(--danger-soft);color:var(--danger);}
 </style>
 </head>
 <body>
@@ -89,6 +110,9 @@ let settlingId = null;
 let nonReceiptPromptId = null;
 let settleItems = [];
 let settlePayments = [];
+// التسوية بأزرار السوم: كل قطعة زر بروحه، والقطع المختارة هي اللي خذتها الزبونة
+let settleInfoOpen = {};          // "i:n" -> تفاصيل القطعة ظاهرة
+let settlePay = {cash:"", card:"", transfers:""}; // تقسيم المبلغ على كاش وبطاقة وحوالة
 
 function esc(s){ return (s||"").toString().replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
 function fmt(n){ return Number(n||0).toLocaleString("en-US",{maximumFractionDigits:2}); }
@@ -447,7 +471,42 @@ function openSettle(invId){
     return {catId:it.catId, catName:it.catName, catLabel:it.catLabel, color:it.color, price:it.price, qty:it.qty, soldQty: claimed ? claimed.soldQty : it.qty};
   });
   settlePayments = cr ? (cr.payments||[]).map(p=>Object.assign({}, p, {account: normalizePayAccount(p.account)})) : [];
+  settleInfoOpen = {};
+  settlePay = {cash:"", card:"", transfers:""};
+  settlePayments.forEach(p=>{ const k = normalizePayAccount(p.account); settlePay[k] = String(Math.round(((parseFloat(settlePay[k])||0) + (Number(p.amount)||0))*100)/100); });
   render();
+}
+function settleSalesTotal(){ return settleItems.reduce((s,x)=>s+x.price*x.soldQty,0); }
+function settleDue(){ return dueToCollect(courierData.invoices.find(i=>i.id===settlingId), settleSalesTotal()); }
+function payNum(v){ const n = parseFloat(String(v||"").replace(",", ".")); return isFinite(n) && n>0 ? n : 0; }
+function settlePayTotal(){ return Math.round((payNum(settlePay.cash)+payNum(settlePay.card)+payNum(settlePay.transfers))*100)/100; }
+// القطعة رقم n من الصنف i: مختارة لو n أقل من الكمية المباعة (القطع من نفس الصنف واللون والسوم نفس الشي)
+function togglePiece(i, n){
+  const it = settleItems[i]; if(!it) return;
+  it.soldQty = n < it.soldQty ? it.soldQty - 1 : Math.min(it.qty, it.soldQty + 1);
+  settlePay = {cash:"", card:"", transfers:""};
+  settlePayments = [];
+  render();
+}
+function togglePieceInfo(key){ settleInfoOpen[key] = !settleInfoOpen[key]; render(); }
+function settlePayAll(acc){
+  settlePay = {cash:"", card:"", transfers:""};
+  settlePay[acc] = String(settleDue());
+  render();
+}
+function setSettlePay(acc, val){ settlePay[acc] = val; updatePayCheck(); }
+function payCheckHtml(due, paid){
+  const diff = Math.round((due - paid)*100)/100;
+  if(Math.abs(diff) < 0.01) return `<div class="pay-check ok">✅ المجموع مزبوط: ${fmt(paid)} من ${fmt(due)}</div>`;
+  if(diff > 0) return `<div class="pay-check bad">باقي ${fmt(diff)} ما دخلتهاش</div>`;
+  return `<div class="pay-check bad">زايد ${fmt(-diff)} على المطلوب تحصيله</div>`;
+}
+function updatePayCheck(){
+  const due = settleDue(), paid = settlePayTotal();
+  const el = document.getElementById("payCheckArea");
+  if(el) el.innerHTML = payCheckHtml(due, paid);
+  const b = document.getElementById("settleSendBtn");
+  if(b) b.disabled = due>0 && paid > due + 0.01;
 }
 function setSettleQty(idx, val){
   const it = settleItems[idx];
@@ -478,44 +537,49 @@ function addSettlePayment(){
 function removeSettlePayment(idx){ settlePayments.splice(idx,1); render(); }
 
 function renderSettleBox(inv){
-  const salesTotal = settleItems.reduce((s,it)=>s+it.price*it.soldQty,0);
+  const salesTotal = settleSalesTotal();
   const soldTotal = dueToCollect(inv, salesTotal);
-  const paid = settlePayments.reduce((s,p)=>s+(Number(p.amount)||0),0);
-  const qtyRows = settleItems.map((it,i)=>`
-    <div class="qty-row">
-      <span>${esc(it.catLabel||it.catName)}${it.color?" ("+esc(it.color)+")":""} — من ${fmt(it.qty)}</span>
-      <input type="number" min="0" max="${it.qty}" value="${it.soldQty}" onchange="setSettleQty(${i}, this.value)">
-    </div>`).join("");
-  const payLines = settlePayments.map((p,i)=>`
-    <div class="pay-line"><span>${p.account==='cash'?'كاش':p.account==='card'?'بطاقة':'حوالة'} — ${fmt(p.amount)}</span><button onclick="removeSettlePayment(${i})">✖</button></div>`
-  ).join("") || `<div class="section-hint" style="margin:6px 0;">لم تُضف طريقة دفع بعد</div>`;
+  const paid = settlePayTotal();
+  const returnedCount = settleItems.reduce((s,it)=>s+Math.max(0, it.qty-it.soldQty),0);
+  const pieces = [];
+  settleItems.forEach((it,i)=>{ for(let n=0;n<it.qty;n++) pieces.push({it, i, n}); });
+  const pieceRows = pieces.map(({it,i,n})=>{
+    const key = i+":"+n, on = n < it.soldQty, open = !!settleInfoOpen[key];
+    return `<div class="piece">
+      <button class="price-btn ${on?'on':''}" aria-pressed="${on?'true':'false'}" onclick="togglePiece(${i}, ${n})">${fmt(it.price)}</button>
+      <button class="info-btn" aria-expanded="${open?'true':'false'}" onclick="togglePieceInfo('${key}')">${open?'إخفاء التفاصيل':'إظهار التفاصيل'}</button>
+      ${open ? `<div class="info-text">${esc(it.catLabel||it.catName)}<br>اللون: ${esc(it.color||"-")}</div>` : ""}
+    </div>`;
+  }).join("");
   return `
     <div class="settle-box">
-      <div class="section-title" style="font-size:13px;">الكمية المُباعة فعلياً من كل صنف</div>
-      ${qtyRows}
-      <div class="total-line" style="margin-top:8px;"><span>إجمالي المبيعات</span><span>${fmt(salesTotal)}</span></div>
+      <div class="section-title" style="font-size:13px;">شن خذت الزبونة؟</div>
+      <div class="section-hint" style="margin-bottom:0;">اضغط على سوم كل قطعة خذتها. اللي ما تضغطش عليها تتحسب مرتجعة.</div>
+      <div class="piece-list">${pieceRows}</div>
+      <div class="sum-box"><div>إجمالي المبيعات<b>${fmt(salesTotal)}</b></div><div class="ret">قطع مرتجعة<b>${fmt(returnedCount)}</b></div></div>
       ${prepaidOf(inv)>0 ? `<div class="total-line"><span>مدفوع مقدماً للمتجر</span><span>− ${fmt(Math.min(prepaidOf(inv), salesTotal))}</span></div>
       <div class="total-line" style="font-weight:800;"><span>المطلوب تحصيله</span><span>${fmt(soldTotal)}</span></div>` : ""}
 
       ${soldTotal>0 ? `
       <div class="section-title" style="font-size:13px;margin-top:12px;">طريقة استلام المبلغ</div>
-      <div class="field" style="display:flex;gap:6px;">
-        <select id="st_pay_account" style="flex:1;">
-          <option value="cash">كاش</option>
-          <option value="card">بطاقة مصرفية</option>
-          <option value="transfers">حوالة</option>
-        </select>
-        <input type="number" id="st_pay_amount" placeholder="المبلغ" style="flex:1;">
+      <div class="section-hint" style="margin-bottom:6px;">تقدر تقسم المبلغ: جزء كاش وجزء بطاقة وجزء حوالة.</div>
+      <div class="quick-pay">
+        <button class="btn ghost" onclick="settlePayAll('cash')">الكل كاش</button>
+        <button class="btn ghost" onclick="settlePayAll('card')">الكل بطاقة</button>
+        <button class="btn ghost" onclick="settlePayAll('transfers')">الكل حوالة</button>
       </div>
-      <button class="btn secondary" style="width:100%;margin-bottom:8px;" onclick="addSettlePayment()">➕ أضف طريقة دفع</button>
-      ${payLines}
-      <div class="total-line"><span>إجمالي المستلم</span><span>${fmt(paid)}</span></div>` : `
+      <div class="pay-grid">
+        <div><label for="sp_cash">كاش</label><input id="sp_cash" inputmode="decimal" placeholder="0" value="${esc(settlePay.cash)}" oninput="setSettlePay('cash', this.value)"></div>
+        <div><label for="sp_card">بطاقة</label><input id="sp_card" inputmode="decimal" placeholder="0" value="${esc(settlePay.card)}" oninput="setSettlePay('card', this.value)"></div>
+        <div><label for="sp_tr">حوالة</label><input id="sp_tr" inputmode="decimal" placeholder="0" value="${esc(settlePay.transfers)}" oninput="setSettlePay('transfers', this.value)"></div>
+      </div>
+      <div id="payCheckArea">${payCheckHtml(soldTotal, paid)}</div>` : `
       <div style="background:#FCEBD9;color:#B8600F;font-weight:700;font-size:12px;padding:8px;border-radius:8px;margin-top:10px;">${salesTotal>0 ? "✅ الزبون دفع قيمة الأصناف مقدماً — لا تحصّل منه إلا قيمة التوصيل" : "🟠 هذه الطلبية مرتجعة بالكامل — لا حاجة لإدخال طريقة الدفع"}</div>`}
 
       <div class="field" style="margin-top:10px;">
         <div style="font-size:12.5px;color:var(--muted);">قيمة التوصيل (ثابتة): <b style="color:var(--text);">${fmt(inv.deliveryPrice||0)}</b></div>
       </div>
-      <button class="btn gold" style="width:100%;" onclick="submitSettlement('${inv.id}')">✅ إرسال التسوية</button>
+      <button class="btn gold" id="settleSendBtn" style="width:100%;" ${soldTotal>0 && paid > soldTotal + 0.01 ? "disabled" : ""} onclick="submitSettlement('${inv.id}')">✅ إرسال التسوية</button>
     </div>`;
 }
 
@@ -540,6 +604,8 @@ async function submitSettlement(invId){
   const inv = courierData.invoices.find(i=>i.id===invId);
   const deliveryPriceFinal = inv ? (inv.deliveryPrice||0) : 0;
   const soldTotal = dueToCollect(inv, settleItems.reduce((s,it)=>s+it.price*it.soldQty,0)); // بعد خصم ما دفعه الزبون مقدماً
+  settlePayments = ["cash","card","transfers"].map(k=>({account:k, amount: Math.round(payNum(settlePay[k])*100)/100})).filter(p=>p.amount>0);
+  if(soldTotal>0 && settlePayTotal() > soldTotal + 0.01){ alert(`المبلغ المدخل (${fmt(settlePayTotal())}) أكثر من المطلوب تحصيله (${fmt(soldTotal)}).`); return; }
   const paidTotal = soldTotal>0 ? settlePayments.reduce((s,p)=>s+(Number(p.amount)||0),0) : 0;
   const shortfall = soldTotal>0 ? Math.max(0, Math.round((soldTotal-paidTotal)*100)/100) : 0;
   if(shortfall>0.01){
