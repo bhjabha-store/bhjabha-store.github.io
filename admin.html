@@ -703,6 +703,7 @@ let pdDraftOtherZone = "";
 let pdDraftDeliveryPrice = "";
 let pdDraftCity = "";
 let pdDraftNotes = "";
+let pdDraftChooseColor = false;
 /* ==================== ربط الفاتورة بمحادثة الزبونة ====================
    بهاء يرد من الآيفون (Business Suite لماسنجر/انستغرام/واتساب، وتطبيق تيك توك).
    كل فاتورة تحفظ قناة الطلب واسم الزبونة/اليوزر، وزر «فتح المحادثة» يوصله لها. */
@@ -1580,7 +1581,10 @@ function statusColorBadge(color, label){
 }
 
 const STORE_NAME = "متجر بحجابها";
+// ملاحظة الإرجاع: جملة «الاختيار باللون» تبان بس في فواتير الزبونات اللي طالبين يختاروا (inv.chooseColor)
 const INVOICE_RETURN_NOTE = "زبونتنا الكريمة 🤍 في حال طلبتِ أكثر من شاربة للاختيار بينها، يحق لكِ اختيار اللون بالنظر فقط، دون قياس الشاربة، على أن تبقى التي ترغبين في إرجاعها كما وصلتكِ.\nوبعد الاستلام والدفع ومغادرة المندوب، لا يمكن إرجاع أو استبدال أي قطعة.";
+const INVOICE_RETURN_NOTE_PLAIN = "زبونتنا الكريمة 🤍 بعد الاستلام والدفع ومغادرة المندوب، لا يمكن إرجاع أو استبدال أي قطعة.";
+function invoiceReturnNote(inv){ return (inv && inv.chooseColor) ? INVOICE_RETURN_NOTE : INVOICE_RETURN_NOTE_PLAIN; }
 /* زر نسخ رقم الهاتف (ما يطلعش في الطباعة ولا في صورة الفاتورة) */
 function phoneCopyBtnHtml(phone){
   const ph = String(phone||"").trim();
@@ -1891,7 +1895,7 @@ function printPendingInvoice(id){
   // العربون من سعر الطلبية بس، والتوصيل سعره مفصول: الباقي = الإجمالي − العربون
   const remaining = Math.round(Math.max(0, (Number(inv.totalAmount)||0) - deposit)*100)/100;
   const payLinesHtml = deposit>0.009 ? `<div class="inv-pay-lines"><div>العربون: ${fmt(deposit)}</div><div>الباقي عند الاستلام: ${fmt(remaining)}</div>${Number(inv.deliveryPrice)>0?`<div>التوصيل: ${fmt(inv.deliveryPrice)}</div>`:""}</div>` : "";
-  const footerHtml = payLinesHtml + `<div class="inv-return-note">${esc(INVOICE_RETURN_NOTE)}</div>`;
+  const footerHtml = payLinesHtml + `<div class="inv-return-note">${esc(invoiceReturnNote(inv))}</div>`;
   const shareLines = [STORE_NAME, `فاتورة ${cityGroupLabel(inv.cityGroup)} #${inv.number}`, `التاريخ: ${inv.date}`, `الهاتف 1: ${inv.phone1||'-'}`, `الهاتف 2: ${inv.phone2||'-'}`, `العنوان: ${inv.city||'-'}`];
   if(inv.zone) shareLines.push(`المنطقة: ${inv.zone}`, `سعر التوصيل: ${fmt(inv.deliveryPrice||0)}`);
   shareLines.push("", "الأصناف:");
@@ -2313,7 +2317,7 @@ function closeSidebar(){
 function clearPendingFormState(){
   if(editingPendingId && !confirmingStoreOrderId){
     // خرج من تعديل فاتورة بدون حفظ: نفضّوا النموذج، باش «حفظ» بعدين ما يعملش نسخة جديدة من الفاتورة
-    pdDraftItems = []; pdDraftDate = null; pdDraftCityGroup = "tripoli"; pdDraftPhone1 = ""; pdDraftPhone2 = ""; pdDraftZone = ""; pdDraftDeliveryPrice = ""; pdDraftOtherCityName = ""; pdDraftOtherZone = ""; pdDraftCity = ""; pdDraftNotes = ""; pdDraftChatName = "";
+    pdDraftItems = []; pdDraftDate = null; pdDraftCityGroup = "tripoli"; pdDraftPhone1 = ""; pdDraftPhone2 = ""; pdDraftZone = ""; pdDraftDeliveryPrice = ""; pdDraftOtherCityName = ""; pdDraftOtherZone = ""; pdDraftCity = ""; pdDraftNotes = ""; pdDraftChooseColor = false; pdDraftChatName = "";
   }
   assigningInvoiceId = null;
   manualSettleInvoiceId = null;
@@ -3844,6 +3848,8 @@ async function savePendingInvoice(){
   const otherZone = cityGroup==="other" && otherZoneEl ? otherZoneEl.value : "";
   const city = document.getElementById("pd_city").value;
   const notes = document.getElementById("pd_notes").value;
+  const chooseEl = document.getElementById("pd_chooseColor");
+  const chooseColor = chooseEl ? !!chooseEl.checked : !!pdDraftChooseColor;
   const chEl = document.getElementById("pd_channel"), cnEl = document.getElementById("pd_chatName");
   const channel = chEl ? chEl.value : pdDraftChannel;
   const chatName = (cnEl ? cnEl.value : pdDraftChatName).trim();
@@ -3863,7 +3869,7 @@ async function savePendingInvoice(){
           }
         });
       }
-      inv.date = date; inv.phone1 = phone1; inv.phone2 = phone2; inv.city = city; inv.notes = notes;
+      inv.date = date; inv.phone1 = phone1; inv.phone2 = phone2; inv.city = city; inv.notes = notes; inv.chooseColor = chooseColor;
       inv.channel = channel; inv.chatName = chatName;
       inv.zone = zone; inv.deliveryPrice = deliveryPrice; inv.otherCityName = otherCityName; inv.otherZone = otherZone;
       inv.items = pdDraftItems.map(it=>Object.assign({}, it, {soldQty:null}));
@@ -3904,7 +3910,7 @@ async function savePendingInvoice(){
     const check = checkPendingStockAvailability(items);
     const invoice = {
       id:"pdinv_"+Math.random().toString(36).slice(2), number, cityGroup,
-      date, phone1, phone2, city, notes, zone, deliveryPrice, otherCityName, otherZone, deliveryAccountAssigned: null,
+      date, phone1, phone2, city, notes, chooseColor, zone, deliveryPrice, otherCityName, otherZone, deliveryAccountAssigned: null,
       channel, chatName,
       courierType: null, courierName: "", deliveryStage: "pending", courierResolution: null, courierReturnedFlag: false, courierReturnFeeNote: "", cancelledDate: null, nonReceiptReason: "",
       items,
@@ -3927,7 +3933,7 @@ async function savePendingInvoice(){
     );
   }
   pdDraftItems = [];
-  pdDraftDate = null; pdDraftCityGroup = "tripoli"; pdDraftPhone1 = ""; pdDraftPhone2 = ""; pdDraftZone = ""; pdDraftDeliveryPrice = ""; pdDraftOtherCityName = ""; pdDraftOtherZone = ""; pdDraftCity = ""; pdDraftNotes = ""; pdDraftChatName = "";
+  pdDraftDate = null; pdDraftCityGroup = "tripoli"; pdDraftPhone1 = ""; pdDraftPhone2 = ""; pdDraftZone = ""; pdDraftDeliveryPrice = ""; pdDraftOtherCityName = ""; pdDraftOtherZone = ""; pdDraftCity = ""; pdDraftNotes = ""; pdDraftChooseColor = false; pdDraftChatName = "";
   saveState(); render();
 }
 function editPendingInvoice(id){
@@ -3937,14 +3943,14 @@ function editPendingInvoice(id){
   pdDraftItems = inv.items.map(it=>({catId:it.catId, catName:it.catName, color:it.color, price:it.price, qty:it.qty, total: Math.round((it.price||0)*(it.qty||0)*100)/100}));
   pdDraftDate = inv.date; pdDraftCityGroup = inv.cityGroup; pdDraftPhone1 = inv.phone1||""; pdDraftPhone2 = inv.phone2||"";
   if(currentView!=="pending") currentView = "pending"; // نموذج التعديل في صفحة «فواتير مبدئية»
-  pdDraftZone = inv.zone||""; pdDraftDeliveryPrice = inv.deliveryPrice||""; pdDraftOtherCityName = inv.otherCityName||""; pdDraftOtherZone = inv.otherZone||""; pdDraftCity = inv.city; pdDraftNotes = inv.notes; pdDraftChannel = inv.channel||""; pdDraftChatName = inv.chatName||"";
+  pdDraftZone = inv.zone||""; pdDraftDeliveryPrice = inv.deliveryPrice||""; pdDraftOtherCityName = inv.otherCityName||""; pdDraftOtherZone = inv.otherZone||""; pdDraftCity = inv.city; pdDraftNotes = inv.notes; pdDraftChooseColor = !!inv.chooseColor; pdDraftChannel = inv.channel||""; pdDraftChatName = inv.chatName||"";
   render();
 }
 function cancelEditPending(){
   const wasStore = !!confirmingStoreOrderId;
   editingPendingId = null; pdDraftItems = []; confirmingStoreOrderId = null;
   if(wasStore){ currentView = "storeOrders"; }
-  pdDraftDate = null; pdDraftCityGroup = "tripoli"; pdDraftPhone1 = ""; pdDraftPhone2 = ""; pdDraftZone = ""; pdDraftDeliveryPrice = ""; pdDraftOtherCityName = ""; pdDraftOtherZone = ""; pdDraftCity = ""; pdDraftNotes = ""; pdDraftChatName = "";
+  pdDraftDate = null; pdDraftCityGroup = "tripoli"; pdDraftPhone1 = ""; pdDraftPhone2 = ""; pdDraftZone = ""; pdDraftDeliveryPrice = ""; pdDraftOtherCityName = ""; pdDraftOtherZone = ""; pdDraftCity = ""; pdDraftNotes = ""; pdDraftChooseColor = false; pdDraftChatName = "";
   render();
 }
 async function deletePendingInvoice(id){
@@ -4700,6 +4706,7 @@ function renderPendingPage(){
         <div class="field"><label>المنطقة</label><input type="text" id="pd_otherZone" value="${esc(pdDraftOtherZone)}" onchange="pdDraftOtherZone=this.value" placeholder="اسم المنطقة/الحي"></div>` : ""}
         <div class="field"><label>العنوان</label><input type="text" id="pd_city" value="${esc(pdDraftCity)}" onchange="pdDraftCity=this.value" placeholder="عنوان العميل (اختياري)"></div>
         <div class="field"><label>ملاحظات</label><input type="text" id="pd_notes" value="${esc(pdDraftNotes)}" onchange="pdDraftNotes=this.value" placeholder="اختياري"></div>
+        <div class="field" style="grid-column:1/-1;"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="checkbox" id="pd_chooseColor" ${pdDraftChooseColor?"checked":""} onchange="pdDraftChooseColor=this.checked" style="width:auto;margin:0;"> الزبونة طالبة تختار بين أكثر من شاربة (تبان ملاحظة الاختيار باللون في الفاتورة)</label></div>
       </div>
 
       <div class="draft-box">
