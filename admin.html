@@ -1864,6 +1864,14 @@ function printPurchaseInvoice(id){
     [`إجمالي عدد القطع: ${fmtNum(totalQty)}`, `الإجمالي: ${fmt(inv.totalAmount)}`],
     shareLines.join("\n"));
 }
+// ملاحظة الفاتورة: الفواتير اللي جت من الفواتير المبدئية ملاحظتها محفوظة في الفاتورة المبدئية نفسها
+function salesRecordMetaLines(rec){
+  const lines = [`التاريخ: ${esc(rec.date)}`, `الهاتف 1: ${esc(rec.phone1||'-')}`, `الهاتف 2: ${esc(rec.phone2||'-')}`, `العنوان: ${esc(rec.city||'-')}`, `طريقة الدفع: ${esc(paymentsSummary(rec.payments))}`];
+  const src = rec.id ? state.pendingInvoices.find(i=>i.id===rec.id) : null;
+  const notes = src ? src.notes : rec.notes;
+  if(notes && String(notes).trim()) lines.push(`ملاحظة: ${esc(String(notes).trim())}`);
+  return lines;
+}
 function printSalesRecord(number, cityGroup){
   const rec = allSalesRecordsForDisplay().find(r=>r.number===number && r.cityGroup===cityGroup);
   if(!rec) return;
@@ -1873,7 +1881,7 @@ function printSalesRecord(number, cityGroup){
   shareLines.push(...buildInvoiceItemShareLines(rec.items));
   shareLines.push("", `إجمالي عدد القطع: ${fmtNum(totalQty)}`, `الإجمالي: ${fmt(rec.totalAmount)}`);
   showInvoiceModal(`فاتورة بيع ${cityGroupLabel(cityGroup)} #${number}`,
-    [`التاريخ: ${esc(rec.date)}`, `الهاتف 1: ${esc(rec.phone1||'-')}`, `الهاتف 2: ${esc(rec.phone2||'-')}`, `العنوان: ${esc(rec.city||'-')}`, `طريقة الدفع: ${esc(paymentsSummary(rec.payments))}`],
+    salesRecordMetaLines(rec),
     ['الصنف','اللون','السعر','العدد','الإجمالي'], rows,
     [`إجمالي عدد القطع: ${fmtNum(totalQty)}`, `الإجمالي: ${fmt(rec.totalAmount)}`],
     shareLines.join("\n"));
