@@ -6541,12 +6541,101 @@ function renderRepsPage(){
 }
 /* ==================== CUSTOMERS (CRM: search by phone) ==================== */
 let customerSearchTerm = "";
-function searchCustomers(v){ customerSearchTerm = v; render(); }
+function searchCustomers(v){ customerSearchTerm = v; customerGroup = null; render(); }
+let customerGroup = null; // الزبونة اللي اختارها من القائمة: كل أرقامها ويوزراتها
+let _customerListCache = [];
+let customerSort = "total"; // total | orders | recent | lapsed
+function setCustomerSort(v){ customerSort = v; render(); }
+function openCustomer(idx){
+  const c = idx===null || idx===undefined ? null : _customerListCache[idx];
+  customerGroup = c ? { phones: c.phones.map(normalizeCustomerPhone).filter(Boolean), names: c.names.map(normalizeSearch) } : null;
+  customerSearchTerm = c ? (c.phones[0] || c.names[0] || "") : "";
+  render(); try{ window.scrollTo(0,0); }catch(e){}
+}
+// رقم التلفون بشكل واحد: نشيلوا المسافات والرموز و218 والصفر الأول، باش 0912345678 و+218912345678 يطلعوا نفس الزبونة
+function normalizeCustomerPhone(p){
+  let d = String(p||"").replace(/[^0-9٠-٩]/g,"").replace(/[٠-٩]/g, c=>String("٠١٢٣٤٥٦٧٨٩".indexOf(c)));
+  d = d.replace(/^00/,"").replace(/^218/,"").replace(/^0+/,"");
+  return d;
+}
+// قائمة كل الزبائن من الفواتير المبدئية (نفس اللي يعتمد عليه البحث)، ما فيهاش الملغية.
+// الزبونة تتعرف برقم الهاتف (1 ولا 2) وباليوزر: أي فاتورتين يشتركوا في رقم ولا يوزر يتحسبوا نفس الزبونة
+function buildCustomerList(){
+  const parent = {};
+  const find = k=>{ while(parent[k]!==k){ parent[k] = parent[parent[k]]; k = parent[k]; } return k; };
+  const union = (a,b)=>{ const ra=find(a), rb=find(b); if(ra!==rb) parent[rb] = ra; };
+  const invKeys = [];
+  state.pendingInvoices.forEach(inv=>{
+    if(inv.status==="cancelled") return;
+    const keys = [];
+    [inv.phone1, inv.phone2].forEach(ph=>{ const n = normalizeCustomerPhone(ph); if(n.length>=6) keys.push("p:"+n); });
+    const u = normalizeSearch(inv.chatName||"");
+    if(u) keys.push("u:"+u);
+    if(!keys.length) return;
+    keys.forEach(k=>{ if(parent[k]===undefined) parent[k] = k; });
+    for(let i=1;i<keys.length;i++) union(keys[0], keys[i]);
+    invKeys.push([inv, keys[0]]);
+  });
+  const map = {};
+  invKeys.forEach(([inv, k0])=>{
+    const root = find(k0);
+    const c = map[root] || (map[root] = { phones: [], names: [], orders: 0, sales: 0, total: 0, returnedPieces: 0, lastTs: "", channel: "" });
+    c.orders++;
+    const d = inv.resolvedDate || inv.date || "";
+    [inv.phone1, inv.phone2].forEach(ph=>{ const t = String(ph||"").trim(); if(t && !c.phones.some(x=>normalizeCustomerPhone(x)===normalizeCustomerPhone(t))) c.phones.push(t); });
+    const nm = String(inv.chatName||"").trim();
+    if(nm && !c.names.some(x=>normalizeSearch(x)===normalizeSearch(nm))) c.names.push(nm);
+    if(d >= c.lastTs){ c.lastTs = d; if(inv.channel) c.channel = inv.channel; }
+    if(inv.status==="resolved" || inv.status==="returned"){
+      if(inv.status==="resolved") c.sales++;
+      (inv.items||[]).forEach(it=>{
+        c.total += Math.round((Number(it.price)||0)*(Number(it.soldQty)||0)*100)/100;
+        c.returnedPieces += Math.max(0, (Number(it.qty)||0) - (Number(it.soldQty)||0));
+      });
+    }
+  });
+  const list = Object.values(map);
+  if(customerSort==="orders") list.sort((a,b)=>b.orders-a.orders || b.total-a.total);
+  else if(customerSort==="recent") list.sort((a,b)=>(b.lastTs||"").localeCompare(a.lastTs||""));
+  else if(customerSort==="lapsed") list.sort((a,b)=>(a.lastTs||"").localeCompare(b.lastTs||""));
+  else list.sort((a,b)=>b.total-a.total || b.orders-a.orders);
+  return list;
+}
+function customerListHtml(){
+  const list = buildCustomerList();
+  _customerListCache = list;
+  if(!list.length) return `<div class="empty-row" style="padding:16px;">لا توجد زبائن في الفواتير لتوا</div>`;
+  const totalAll = list.reduce((s,c)=>s+c.total,0);
+  const sortBtn = (v,l)=>`<button class="btn ${customerSort===v?'gold':'ghost'} viewer-safe" onclick="setCustomerSort('${v}')">${l}</button>`;
+  const rows = list.map((c,i)=>{
+    const ch = CHAT_CHANNELS[c.channel];
+    return `<tr style="cursor:pointer;" onclick="openCustomer(${i})">
+      <td>${i+1}</td>
+      <td>${c.names.length?`<b>${ch?ch.icon+" ":""}${esc(c.names.join("، "))}</b><br>`:""}${c.phones.map(esc).join("<br>")||"-"}</td>
+      <td>${fmtNum(c.orders)}</td><td>${fmtNum(c.sales)}</td>
+      <td><b>${fmt(c.total)}</b></td><td>${fmtNum(c.returnedPieces)}</td>
+      <td>${c.lastTs?fmtDate(c.lastTs):"-"}</td></tr>`;
+  }).join("");
+  return `
+    <div class="section-title" style="margin-top:18px;">📋 كل الزبائن (${fmtNum(list.length)})</div>
+    <div class="section-hint">مجموع اللي شروه الكل: ${fmt(totalAll)} — اضغط على أي زبونة باش تشوف فواتيرها</div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+      ${sortBtn("total","💰 أكثر شراء")}${sortBtn("orders","🧾 أكثر طلبيات")}${sortBtn("recent","🆕 آخر من شرت")}${sortBtn("lapsed","⏳ اللي ما شرتش من مدة")}
+    </div>
+    <div class="table-wrap" style="max-height:560px;">
+      <table><thead><tr><th>#</th><th>اليوزر والهاتف</th><th>الطلبيات</th><th>بيع مؤكد</th><th>اللي شرته</th><th>قطع مرتجعة</th><th>آخر طلبية</th></tr></thead>
+      <tbody>${rows}</tbody></table>
+    </div>`;
+}
 function customerOrderHistory(term){
   term = (term||"").trim();
   if(!term) return [];
-  const matches = state.pendingInvoices.filter(inv=>
-    (inv.phone1 && inv.phone1.includes(term)) || (inv.phone2 && inv.phone2.includes(term)) ||
+  const termDigits = normalizeCustomerPhone(term);
+  const phoneMatch = ph=>{ if(!ph) return false; if(String(ph).includes(term)) return true; const n = normalizeCustomerPhone(ph); return termDigits.length>=4 && n.includes(termDigits); };
+  const g = customerGroup;
+  const inGroup = inv=> !!g && ([inv.phone1, inv.phone2].some(ph=>{ const n = normalizeCustomerPhone(ph); return n && g.phones.includes(n); }) || (inv.chatName && g.names.includes(normalizeSearch(inv.chatName))));
+  const matches = state.pendingInvoices.filter(inv=> inGroup(inv) ||
+    phoneMatch(inv.phone1) || phoneMatch(inv.phone2) ||
     (inv.chatName && normalizeSearch(inv.chatName).includes(normalizeSearch(term)))
   );
   return matches.sort((a,b)=>(b.resolvedDate||b.date||"").localeCompare(a.resolvedDate||a.date||""));
@@ -6572,18 +6661,19 @@ function renderCustomersPage(){
       <td>${esc(inv.phone1||"-")}${inv.phone2?" / "+esc(inv.phone2):""}</td><td>${esc(inv.city||"-")}</td>
       <td>${statusTag(inv.status)}</td><td>${fmt(inv.totalAmount)}</td>
       <td style="max-width:260px;white-space:normal;">${items}</td></tr>`;
-  }).join("") || (customerSearchTerm ? `<tr><td colspan="7" class="empty-row">لا توجد فواتير مرتبطة بهذا الرقم</td></tr>` : `<tr><td colspan="7" class="empty-row">اكتب رقم هاتف الزبون للبحث</td></tr>`);
+  }).join("") || (customerSearchTerm ? `<tr><td colspan="7" class="empty-row">لا توجد فواتير مرتبطة بهذا الرقم</td></tr>` : "");
   return `
     <div class="section">
       <div class="section-title">👥 بحث عن زبون</div>
-      <div class="section-hint">اكتب رقم الهاتف (كاملاً أو جزءاً منه) لعرض كل الفواتير المرتبطة به وتاريخ مشترياته</div>
+      <div class="section-hint">اكتب رقم الهاتف (كامل ولا جزء منه) ولا اليوزر، ولا اختار زبونة من القائمة تحت</div>
       <input type="text" id="customerSearchBox" class="viewer-safe" placeholder="🔎 رقم الهاتف أو اسم الزبونة/اليوزر..." value="${esc(customerSearchTerm)}" oninput="searchCustomers(this.value)"
         style="width:100%;max-width:360px;padding:9px 10px;border:1px solid var(--border);border-radius:8px;font-family:inherit;font-size:13px;background:#FCFAF6;">
-      ${summaryHtml}
+      ${customerSearchTerm.trim() ? `${summaryHtml}
+      <button class="btn ghost viewer-safe" style="margin-top:10px;" onclick="openCustomer(null)">↩ رجوع لكل الزبائن</button>
       <div class="table-wrap" style="margin-top:14px;max-height:500px;">
         <table><thead><tr><th>الفاتورة</th><th>التاريخ</th><th>الهاتف</th><th>العنوان</th><th>الحالة</th><th>الإجمالي</th><th>الأصناف</th></tr></thead>
         <tbody>${rows}</tbody></table>
-      </div>
+      </div>` : customerListHtml()}
     </div>`;
 }
 function setInventoryActual(catId, val){
