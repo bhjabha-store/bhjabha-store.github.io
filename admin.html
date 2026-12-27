@@ -354,7 +354,12 @@ async function settlePrepaidExcess(inv, excess, contextLabel){
     logActivity(`الفاتورة #${inv.number}: بقي ${fmtNum(excess)} من الدفعة المقدمة في الحساب كرصيد للزبون ${inv.phone1||""}`);
     return;
   }
-  let left = excess;
+  pushPrepaidRefund(inv, excess);
+  logActivity(`إرجاع ${fmtNum(excess)} من الدفعة المقدمة للزبون — الفاتورة #${inv.number}`);
+}
+// يسجّل إرجاع مبلغ من الدفعة المقدمة (بتاريخ اليوم) من نفس الحساب اللي دخل فيه
+function pushPrepaidRefund(inv, amount){
+  let left = Math.round(amount*100)/100;
   const positives = (inv.prepayments||[]).filter(p=>!p.refund).slice().reverse();
   const byAccount = {};
   (inv.prepayments||[]).forEach(p=>{ byAccount[p.account] = (byAccount[p.account]||0) + (Number(p.amount)||0); });
@@ -367,7 +372,21 @@ async function settlePrepaidExcess(inv, excess, contextLabel){
     byAccount[p.account] -= take;
     left = Math.round((left-take)*100)/100;
   }
-  logActivity(`إرجاع ${fmtNum(excess)} من الدفعة المقدمة للزبون — الفاتورة #${inv.number}`);
+}
+// الفاتورة الملغية اللي بقى عربونها في الحساب: زر يرجّعه للزبونة بعدين
+async function refundCancelledPrepayment(id){
+  if(currentRole==="viewer"){ alert("وضع المشاهدة فقط لا يسمح بهذا الإجراء."); return; }
+  const inv = state.pendingInvoices.find(i=>i.id===id);
+  if(!inv || inv.status!=="cancelled") return;
+  const left = invoicePrepaidTotal(inv);
+  if(!(left>0.009)){ showToast("ما فيه عربون باقي على هذه الفاتورة"); return; }
+  const accs = [...new Set((inv.prepayments||[]).filter(p=>!p.refund).map(p=>ACCOUNT_LABELS[p.account]||p.account))].join("، ");
+  if(!(await showCustomConfirm(`الفاتورة الملغية #${inv.number} عليها عربون ${fmtNum(left)} باقي في حساب "${accs}".\n\nرجّعته للزبونة؟\n\n• تأكيد: ينخصم ${fmtNum(left)} من الحساب بتاريخ اليوم.\n• إلغاء: يقعد كيف هو.`))) return;
+  pushPrepaidRefund(inv, left);
+  logActivity(`إرجاع عربون الفاتورة الملغية #${inv.number} (${fmtNum(left)}) للزبونة`);
+  await saveState();
+  render();
+  showToast(`↩ تم خصم ${fmtNum(left)} من الحساب`);
 }
 
 const COLOR_ORDER = ["أسود", "أبيض ثلجي", "أبيض", "اوف وايت", "سكري", "سكري داكن", "أزرق كحلي داكن", "أزرق كحلي 1", "أزرق كحلي 2", "ازرق حبري", "أزرق سحابي داكن", "أزرق سحابي", "أزرق ملكي", "أزرق نيلي", "سماوي", "سماوي هافت", "أخضر بترولي", "أخضر بترولي ناصع", "زيتوني داكن", "زيتوني جيشي", "زيتي", "تركوازي داكن", "تركوازي", "تيفاني", "فستقي", "فسفوري", "زرعي", "أحمر دم غزال داكن", "أحمر دم غزال", "عنابي داكن", "عنابي", "حني داكن", "وقيدي", "وردي داكن", "وردي درجة متوسطة", "وردي هافت", "وردي هافت1", "موف داكن", "موف", "موف حلو", "موف هادي", "موف غريب", "بنفسجي", "قهوي داكن  كحلي", "قهوي داكن 1", "قهوي داكن 2", "قهوي", "قهوي حلو1", "قهوي حلو2", "كاكاوي", "كابتشينو", "قرفي", "قرفي هافت", "بيج داكن بزاري", "بيج غامق", "بيج هافت", "بيج رملي", "بيج رملي1", "رصاصي داكن  كحلي", "رصاصي داكن", "رصاصي داكن غونتشي", "رصاصي درجة متوسط1", "رصاصي درجة متوسط2", "رصاصي درجة متوسط3", "رصاصي درجة متوسط4", "رصاصي هافت", "درجات محيرة", "أزرق كحلي", "وردي هافت2", "أزرق حبري", "أزرق سحابي2", "أخضر زيتوني داكن", "أخضر زيتوني", "موف داكن جدا", "رصاصي داكن كحلي"];
@@ -3767,7 +3786,7 @@ function allSalesRecordsForDisplay(){
         id: inv.id, number: inv.number, cityGroup: inv.cityGroup, date: inv.cancelledDate||inv.date, phone1: inv.phone1, phone2: inv.phone2, city: inv.city,
         zone: inv.zone, otherCityName: inv.otherCityName, otherZone: inv.otherZone,
         totalAmount: inv.totalAmount,
-        payments: [], cardFeeApplied: false, cardFeeAmount: 0,
+        payments: [], cardFeeApplied: false, cardFeeAmount: 0, prepaidLeft: invoicePrepaidTotal(inv),
         items: inv.items.map(it=>({catId:it.catId, catName:it.catName, color:it.color, price:it.price, qty:it.qty, total:itemTotal(it)})),
         source: "فاتورة مبدئية", statusLabel: "طلبية ملغية", isCancelled: true
       });
@@ -3816,6 +3835,9 @@ function renderSalesPage(){
       const cancelButton = r.source==="فاتورة مبدئية" && !r.isCancelled && r.statusLabel==="مرتجعة بالكامل"
         ? `<button class="btn ghost" onclick="cancelOrder('${r.id}')" style="color:var(--danger);border-color:var(--danger);">❌ إلغاء الطلبية</button>`
         : "";
+      const refundButton = r.isCancelled && r.prepaidLeft>0.009
+        ? `<button class="btn ghost" onclick="refundCancelledPrepayment('${r.id}')" style="color:var(--danger);border-color:var(--danger);">↩ إرجاع العربون (${fmtNum(r.prepaidLeft)})</button>`
+        : "";
       const numberCell = r.isCancelled
         ? `<span class="invoice-badge" style="background:var(--danger);color:#fff;">${cityGroupLabel(r.cityGroup)} #${r.number}</span>`
         : `<span class="invoice-badge">${cityGroupLabel(r.cityGroup)} #${r.number}</span>`;
@@ -3825,10 +3847,10 @@ function renderSalesPage(){
       return `
       <tr style="${statusColorStyle(color)}"><td>${numberCell}</td><td>${fmtDate(r.date)}</td><td>${esc(r.phone1||"-")}${r.phone2?" / "+esc(r.phone2):""}</td>
         <td>${esc(loc.city)}</td><td>${esc(loc.zone)}</td><td>${esc(loc.address)}</td>
-        <td>${fmtNum(qty)}</td><td>${fmt(r.totalAmount)}</td><td>${esc(paymentsSummary(r.payments))}${r.cardFeeApplied?` <span class="tag">عمولة ${fmtNum(r.cardFeeAmount)}</span>`:""}</td>
+        <td>${fmtNum(qty)}</td><td>${fmt(r.totalAmount)}</td><td>${esc(paymentsSummary(r.payments))}${r.cardFeeApplied?` <span class="tag">عمولة ${fmtNum(r.cardFeeAmount)}</span>`:""}${r.isCancelled && r.prepaidLeft>0.009?` <span class="tag">💳 عربون باقي في الحساب ${fmtNum(r.prepaidLeft)}</span>`:""}</td>
         <td>${statusCell}</td>
         <td><details><summary>عرض (${r.items.length})</summary><ul>${r.items.map(it=>`<li>${esc(itemFullLabel(it))}${it.color?" — "+esc(it.color):""}: ${fmtNum(it.qty)} × ${fmtNum(it.price)} = ${fmtNum(it.total)}</li>`).join("")}</ul></details></td>
-        <td style="display:flex;gap:6px;flex-wrap:wrap;">${editButtons}${cancelButton}<button class="btn ghost viewer-safe" onclick="printSalesRecord(${r.number}, '${r.cityGroup}')">🖨 طباعة</button></td></tr>`;
+        <td style="display:flex;gap:6px;flex-wrap:wrap;">${editButtons}${cancelButton}${refundButton}<button class="btn ghost viewer-safe" onclick="printSalesRecord(${r.number}, '${r.cityGroup}')">🖨 طباعة</button></td></tr>`;
     }).join("") || `<tr><td colspan="11" class="empty-row">لا توجد فواتير في هذا التصنيف بعد</td></tr>`;
     return `<div class="table-wrap" style="max-height:500px;">
       <table><thead><tr><th>الفاتورة</th><th>التاريخ</th><th>الهاتف</th><th>المدينة</th><th>المنطقة</th><th>العنوان</th><th>عدد القطع</th><th>الإجمالي</th><th>طريقة الدفع</th><th>الحالة</th><th>الأصناف</th><th></th></tr></thead>
@@ -4171,7 +4193,12 @@ async function cancelOrder(id){
     }
   }
 
-  await settlePrepaidExcess(inv, invoicePrepaidTotal(inv), "الطلبية أُلغيت");
+  const prepaidOnCancel = invoicePrepaidTotal(inv);
+  if(prepaidOnCancel>0.009){
+    const refundIt = await showCustomConfirm(`الفاتورة #${inv.number} عليها عربون (دفعة مقدمة) ${fmtNum(prepaidOnCancel)}.\n\nرجّعت العربون للزبونة؟\n\n• تأكيد: ينخصم ${fmtNum(prepaidOnCancel)} من الحساب.\n• إلغاء: يقعد في الحساب كرصيد للزبونة (وتقدر ترجّعه بعدين من المبيعات ← الملغية).`);
+    if(refundIt){ pushPrepaidRefund(inv, prepaidOnCancel); logActivity(`إرجاع عربون الفاتورة #${inv.number} (${fmtNum(prepaidOnCancel)}) للزبونة مع الإلغاء`); }
+    else logActivity(`الفاتورة #${inv.number}: بقي عربونها ${fmtNum(prepaidOnCancel)} في الحساب كرصيد للزبونة ${inv.phone1||""}`);
+  }
   inv.status = "cancelled";
   inv.deliveryStage = "pending";
   inv.cancelledDate = todayStr();
