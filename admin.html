@@ -220,6 +220,7 @@ details ul{margin:6px 0 0;padding-right:16px;font-size:12px;color:var(--muted);}
 .inv-return-note{white-space:pre-line;margin-top:12px;padding:10px 12px;border:1px solid #E9E1D3;border-radius:10px;background:#FBF7F1;font-size:12.5px;line-height:1.8;color:#5a4f44;}
 .inv-pay-lines{display:flex;flex-wrap:wrap;gap:4px 24px;margin-top:6px;}
 .inv-pay-lines div{font-weight:800;font-size:13.5px;color:#222;}
+.customer-back-btn{display:block;width:100%;max-width:360px;margin-top:12px;padding:11px 14px !important;background:var(--wine) !important;color:#fff !important;border:none !important;border-radius:10px;font-size:15px !important;font-weight:700;}
 .phone-copy{padding:1px 7px !important;min-height:0 !important;font-size:11px !important;margin-inline-start:4px;}
 .invoice-modal-actions{display:flex;gap:8px;margin-top:16px;flex-wrap:wrap;}
 .invoice-modal-actions button{flex:1;min-width:100px;padding:11px;border:none;border-radius:8px;font-weight:700;cursor:pointer;background:var(--wine);color:#fff;font-size:13px;}
@@ -6607,6 +6608,17 @@ function buildCustomerList(){
   else list.sort((a,b)=>b.total-a.total || b.orders-a.orders);
   return list;
 }
+// نسخ اسم/يوزر الزبونة: من البطاقة (idx=-1) ولا من سطر في القائمة
+function copyCustomerName(listIdx, nameIdx){
+  const c = listIdx<0 ? (customerGroup && customerGroup.card) : _customerListCache[listIdx];
+  const name = c && c.names ? String(c.names[nameIdx]||"").trim() : "";
+  if(!name){ showToast("ما فيه اسم محفوظ للزبونة"); return; }
+  copyTextSilent(name);
+  showToast(`📋 تم نسخ «${name}»`);
+}
+function customerNameCopyBtn(listIdx, nameIdx){
+  return ` <button class="btn ghost viewer-safe phone-copy" onclick="event.stopPropagation();copyCustomerName(${listIdx},${nameIdx})">📋 نسخ</button>`;
+}
 function customerNoteFor(c){
   const notes = state.customerNotes || {};
   for(const k of (c.keys||[])){ if(notes[k]) return notes[k]; }
@@ -6628,8 +6640,8 @@ function customerCardHtml(){
   const addr = loc ? [loc.city, loc.zone, loc.address].filter(x=>x && x!=="-").join(" - ") : "";
   const ch = CHAT_CHANNELS[c.channel];
   return `<div class="section" style="background:#FBF7F1;margin-top:12px;padding:12px;">
-    ${c.vip?`<span class="tag gold">⭐ زبونة مميزة</span> `:""}${c.names.length?`<b>${ch?ch.icon+" ":""}${esc(c.names.join("، "))}</b>`:""}
-    <div style="font-size:12.5px;line-height:1.9;margin-top:4px;">📞 ${c.phones.map(esc).join(" / ")||"-"}<br>📍 ${esc(addr||"-")}</div>
+    ${c.vip?`<span class="tag gold">⭐ زبونة مميزة</span> `:""}${c.names.length?`${ch?ch.icon+" ":""}${c.names.map((n,j)=>`<b>${esc(n)}</b>${customerNameCopyBtn(-1,j)}`).join("، ")}`:""}
+    <div style="font-size:12.5px;line-height:1.9;margin-top:4px;">📞 ${c.phones.map(ph=>esc(ph)+phoneCopyBtnHtml(ph)).join(" / ")||"-"}<br>📍 ${esc(addr||"-")}</div>
     <div class="field" style="margin-top:8px;"><label>📝 ملاحظتك على الزبونة (تبان لك انت بس)</label>
       <textarea id="customerNoteBox" rows="2" placeholder="مثلاً: تحب الألوان الغامقة" style="width:100%;padding:8px;border:1px solid var(--border);border-radius:8px;font-family:inherit;font-size:14px;">${esc(customerNoteFor(c))}</textarea></div>
     <button class="btn gold" onclick="saveCustomerNote()">💾 حفظ الملاحظة</button>
@@ -6645,7 +6657,7 @@ function customerListHtml(){
     const ch = CHAT_CHANNELS[c.channel];
     return `<tr style="cursor:pointer;" onclick="openCustomer(${i})">
       <td>${i+1}</td>
-      <td>${c.vip?`<span class="tag gold" style="font-size:10.5px;">⭐ زبونة مميزة</span><br>`:""}${c.names.length?`<b>${ch?ch.icon+" ":""}${esc(c.names.join("، "))}</b><br>`:""}${c.phones.map(esc).join("<br>")||"-"}${customerNoteFor(c)?`<br><span style="font-size:11px;color:var(--muted);">📝 ${esc(customerNoteFor(c))}</span>`:""}</td>
+      <td>${c.vip?`<span class="tag gold" style="font-size:10.5px;">⭐ زبونة مميزة</span><br>`:""}${c.names.length?`${ch?ch.icon+" ":""}${c.names.map((n,j)=>`<b>${esc(n)}</b>${customerNameCopyBtn(i,j)}`).join("، ")}<br>`:""}${c.phones.map(esc).join("<br>")||"-"}${customerNoteFor(c)?`<br><span style="font-size:11px;color:var(--muted);">📝 ${esc(customerNoteFor(c))}</span>`:""}</td>
       <td>${c.lastInv?esc(invoiceLocationLabels(c.lastInv).city):"-"}</td>
       <td>${fmtNum(c.orders)}</td><td>${fmtNum(c.sales)}</td>
       <td><b>${fmt(c.total)}</b></td><td>${fmtNum(c.returnedPieces)}</td>
@@ -6703,8 +6715,7 @@ function renderCustomersPage(){
       <div class="section-hint">اكتب رقم الهاتف (كامل ولا جزء منه) ولا اليوزر، ولا اختار زبونة من القائمة تحت</div>
       <input type="text" id="customerSearchBox" class="viewer-safe" placeholder="🔎 رقم الهاتف أو اسم الزبونة/اليوزر..." value="${esc(customerSearchTerm)}" oninput="searchCustomers(this.value)"
         style="width:100%;max-width:360px;padding:9px 10px;border:1px solid var(--border);border-radius:8px;font-family:inherit;font-size:13px;background:#FCFAF6;">
-      ${customerSearchTerm.trim() ? `${customerCardHtml()}${summaryHtml}
-      <button class="btn ghost viewer-safe" style="margin-top:10px;" onclick="openCustomer(null)">↩ رجوع لكل الزبائن</button>
+      ${customerSearchTerm.trim() ? `<button class="btn viewer-safe customer-back-btn" onclick="openCustomer(null)">↩ رجوع لكل الزبائن</button>${customerCardHtml()}${summaryHtml}
       <div class="table-wrap" style="margin-top:14px;max-height:500px;">
         <table><thead><tr><th>الفاتورة</th><th>التاريخ</th><th>الهاتف</th><th>العنوان</th><th>الحالة</th><th>الإجمالي</th><th>الأصناف</th></tr></thead>
         <tbody>${rows}</tbody></table>
