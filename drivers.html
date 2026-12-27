@@ -468,7 +468,7 @@ function openSettle(invId){
   const cr = inv.courierResolution;
   settleItems = inv.items.map(it=>{
     const claimed = cr ? cr.items.find(x=>x.catId===it.catId && x.color===it.color) : null;
-    return {catId:it.catId, catName:it.catName, catLabel:it.catLabel, color:it.color, price:it.price, qty:it.qty, soldQty: claimed ? claimed.soldQty : it.qty};
+    return {catId:it.catId, catName:it.catName, catLabel:it.catLabel, color:it.color, price:it.price, qty:it.qty, soldQty: claimed ? claimed.soldQty : 0}; // تسوية جديدة: ولا قطعة مختارة، والمندوب يضغط على اللي خذتها الزبونة
   });
   settlePayments = cr ? (cr.payments||[]).map(p=>Object.assign({}, p, {account: normalizePayAccount(p.account)})) : [];
   settleInfoOpen = {};
@@ -604,6 +604,7 @@ async function submitSettlement(invId){
   const inv = courierData.invoices.find(i=>i.id===invId);
   const deliveryPriceFinal = inv ? (inv.deliveryPrice||0) : 0;
   const soldTotal = dueToCollect(inv, settleItems.reduce((s,it)=>s+it.price*it.soldQty,0)); // بعد خصم ما دفعه الزبون مقدماً
+  if(!settleItems.some(it=>it.soldQty>0) && !confirm("ما ضغطتش على حتى قطعة، يعني الطلبية مرتجعة بالكامل.\n\nمتأكد؟")) return;
   settlePayments = ["cash","card","transfers"].map(k=>({account:k, amount: Math.round(payNum(settlePay[k])*100)/100})).filter(p=>p.amount>0);
   if(soldTotal>0 && settlePayTotal() > soldTotal + 0.01){ alert(`المبلغ المدخل (${fmt(settlePayTotal())}) أكثر من المطلوب تحصيله (${fmt(soldTotal)}).`); return; }
   const paidTotal = soldTotal>0 ? settlePayments.reduce((s,p)=>s+(Number(p.amount)||0),0) : 0;
