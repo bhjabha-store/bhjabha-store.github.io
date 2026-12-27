@@ -111,7 +111,9 @@ let nonReceiptPromptId = null;
 let settleItems = [];
 let settlePayments = [];
 // التسوية بأزرار السوم: كل قطعة زر بروحه، والقطع المختارة هي اللي خذتها الزبونة
-let settleInfoOpen = {};          // "i:n" -> تفاصيل القطعة ظاهرة
+let settleInfoOpen = {};
+let expandedId = null; // الطلبية المفتوحة بتفاصيلها، والباقي مسكّرين
+function toggleExpand(invId){ expandedId = expandedId===invId ? null : invId; render(); }          // "i:n" -> تفاصيل القطعة ظاهرة
 let settlePay = {cash:"", card:"", transfers:""}; // تقسيم المبلغ على كاش وبطاقة وحوالة
 
 function esc(s){ return (s||"").toString().replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
@@ -280,7 +282,21 @@ function render(){
     return;
   }
 
-  const cardsHtml = listForTab.map(inv=>{
+  const cardsHtml = listForTab.map((inv, idx)=>{
+    const isOpen = expandedId===inv.id || settlingId===inv.id || nonReceiptPromptId===inv.id;
+    if(!isOpen){
+      const nr = activeTab==="in_delivery" && !!inv.nonReceiptReason;
+      const cc = nr ? "red" : (activeTab==="delivered" ? getInvoiceCardColor(inv) : null);
+      const place = [inv.cityGroup==="other" && inv.otherCityName ? inv.otherCityName : (inv.cityGroup==="other" ? "" : "طرابلس"), inv.cityGroup==="other" ? inv.otherZone : inv.zone, inv.city].filter(x=>x && String(x).trim() && x!=="-").join(" - ");
+      return `
+      <div class="invoice-card" style="${cardColorStyle(cc)}cursor:pointer;padding:12px 14px;" onclick="toggleExpand('${inv.id}')">
+        <div class="invoice-head" style="margin-bottom:4px;">
+          <span style="display:flex;align-items:center;gap:8px;"><b style="color:var(--muted);font-size:13px;">${idx+1}.</b><span class="invoice-badge">${cityGroupLabel(inv.cityGroup)} #${inv.number}</span></span>
+          <span style="display:flex;align-items:center;gap:6px;">${nr ? `<span class="tag" style="background:var(--danger);color:#fff;">🔴 لم يستلم</span>` : (activeTab==="delivered" ? cardColorBadge(cc) : "")}<span style="color:var(--muted);font-size:12px;">▼</span></span>
+        </div>
+        <div style="font-size:12.5px;color:var(--muted);">📍 ${esc(place||"-")}</div>
+      </div>`;
+    }
     const totalQty = inv.items.reduce((s,it)=>s+(Number(it.qty)||0),0);
     const itemsRows = inv.items.map(it=>`<tr><td>${esc(it.catLabel||it.catName)}</td><td>${esc(it.color||"-")}</td><td>${fmt(it.price)}</td><td>${fmt(it.qty)}</td></tr>`).join("");
     const settleBoxHtml = settlingId===inv.id ? renderSettleBox(inv) : "";
@@ -290,8 +306,8 @@ function render(){
     const cardColor = nonReceipt ? "red" : (activeTab==="delivered" ? getInvoiceCardColor(inv) : null);
     return `
       <div class="invoice-card" style="${cardColorStyle(cardColor)}">
-        <div class="invoice-head">
-          <span class="invoice-badge">${cityGroupLabel(inv.cityGroup)} #${inv.number}</span>
+        <div class="invoice-head" style="cursor:pointer;" onclick="toggleExpand('${inv.id}')">
+          <span style="display:flex;align-items:center;gap:8px;"><b style="color:var(--muted);font-size:13px;">${idx+1}.</b><span class="invoice-badge">${cityGroupLabel(inv.cityGroup)} #${inv.number}</span><span style="color:var(--muted);font-size:12px;">▲ إخفاء</span></span>
           ${nonReceipt ? `<span class="tag" style="background:var(--danger);color:#fff;">🔴 لم يستلم الزبون</span>` : (activeTab==="delivered" ? cardColorBadge(cardColor) : "")}
         </div>
         ${nonReceipt ? `<div style="font-size:11.5px;color:var(--danger);font-weight:700;margin-bottom:6px;">السبب: ${esc(inv.nonReceiptReason)}</div>` : ""}
@@ -354,6 +370,7 @@ function renderDeliveredTotals(deliveredList){
 function openNonReceiptBox(invId){
   nonReceiptPromptId = nonReceiptPromptId===invId ? null : invId;
   settlingId = null;
+  expandedId = invId;
   render();
 }
 function renderNonReceiptBox(inv){
@@ -417,7 +434,7 @@ function renderDeliveredSummary(inv){
     </div>`;
 }
 
-function setTab(tab){ activeTab = tab; render(); }
+function setTab(tab){ activeTab = tab; expandedId = null; render(); }
 function logout(){ loggedInName = ""; loggedInPin = ""; loggedInType = ""; courierData = { invoices: [], reps: [], companies: [] }; settlingId = null; nonReceiptPromptId = null; render(); }
 async function refreshData(){
   await loadInvoices();
@@ -467,6 +484,7 @@ function openSettle(invId){
   if(settlingId===invId){ settlingId = null; render(); return; }
   const inv = courierData.invoices.find(i=>i.id===invId);
   if(!inv) return;
+  expandedId = invId;
   settlingId = invId;
   nonReceiptPromptId = null;
   const cr = inv.courierResolution;
