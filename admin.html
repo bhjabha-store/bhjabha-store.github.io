@@ -1008,6 +1008,7 @@ async function finishLoadState(){
   if(!state.pendingInvoices) state.pendingInvoices = [];
   if(!state.internalTransfers) state.internalTransfers = [];
   if(!state.deliveryZones) state.deliveryZones = [];
+  if(!state.customerNotes) state.customerNotes = {}; // ملاحظات صاحب المتجر على الزبونات (المفتاح: p:رقم ولا u:يوزر)
   // إصلاح دفعات "حوالة" القادمة من بوابة المندوبين باسم خاطئ (transfer بدل transfers)
   state.pendingInvoices.forEach(inv=>{
     if(inv.payments) inv.payments = normalizePayments(inv.payments);
@@ -6548,7 +6549,7 @@ let customerSort = "total"; // total | orders | recent | lapsed
 function setCustomerSort(v){ customerSort = v; render(); }
 function openCustomer(idx){
   const c = idx===null || idx===undefined ? null : _customerListCache[idx];
-  customerGroup = c ? { phones: c.phones.map(normalizeCustomerPhone).filter(Boolean), names: c.names.map(normalizeSearch) } : null;
+  customerGroup = c ? { phones: c.phones.map(normalizeCustomerPhone).filter(Boolean), names: c.names.map(normalizeSearch), keys: c.keys.slice(), card: c } : null;
   customerSearchTerm = c ? (c.phones[0] || c.names[0] || "") : "";
   render(); try{ window.scrollTo(0,0); }catch(e){}
 }
@@ -6579,13 +6580,13 @@ function buildCustomerList(){
   const map = {};
   invKeys.forEach(([inv, k0])=>{
     const root = find(k0);
-    const c = map[root] || (map[root] = { phones: [], names: [], orders: 0, sales: 0, total: 0, returnedPieces: 0, lastTs: "", channel: "" });
+    const c = map[root] || (map[root] = { phones: [], names: [], keys: [], orders: 0, sales: 0, total: 0, returnedPieces: 0, lastTs: "", channel: "", lastInv: null });
     c.orders++;
     const d = inv.resolvedDate || inv.date || "";
     [inv.phone1, inv.phone2].forEach(ph=>{ const t = String(ph||"").trim(); if(t && !c.phones.some(x=>normalizeCustomerPhone(x)===normalizeCustomerPhone(t))) c.phones.push(t); });
     const nm = String(inv.chatName||"").trim();
     if(nm && !c.names.some(x=>normalizeSearch(x)===normalizeSearch(nm))) c.names.push(nm);
-    if(d >= c.lastTs){ c.lastTs = d; if(inv.channel) c.channel = inv.channel; }
+    if(d >= c.lastTs){ c.lastTs = d; c.lastInv = inv; if(inv.channel) c.channel = inv.channel; }
     if(inv.status==="resolved" || inv.status==="returned"){
       if(inv.status==="resolved") c.sales++;
       (inv.items||[]).forEach(it=>{
@@ -6594,12 +6595,45 @@ function buildCustomerList(){
       });
     }
   });
+  Object.keys(parent).forEach(k=>{ const r = find(k); if(map[r]) map[r].keys.push(k); });
   const list = Object.values(map);
+  // «زبونة مميزة»: أعلى 10% في الشراء (على الأقل أول 5)، واللي شرت فعلاً
+  const buyers = list.filter(c=>c.total>0).sort((a,b)=>b.total-a.total);
+  const topN = Math.max(5, Math.ceil(buyers.length*0.1));
+  buyers.slice(0, topN).forEach(c=>{ c.vip = true; });
   if(customerSort==="orders") list.sort((a,b)=>b.orders-a.orders || b.total-a.total);
   else if(customerSort==="recent") list.sort((a,b)=>(b.lastTs||"").localeCompare(a.lastTs||""));
   else if(customerSort==="lapsed") list.sort((a,b)=>(a.lastTs||"").localeCompare(b.lastTs||""));
   else list.sort((a,b)=>b.total-a.total || b.orders-a.orders);
   return list;
+}
+function customerNoteFor(c){
+  const notes = state.customerNotes || {};
+  for(const k of (c.keys||[])){ if(notes[k]) return notes[k]; }
+  return "";
+}
+function saveCustomerNote(){
+  const g = customerGroup; if(!g || !g.keys || !g.keys.length) return;
+  const el = document.getElementById("customerNoteBox"); if(!el) return;
+  const v = el.value.trim();
+  if(!state.customerNotes) state.customerNotes = {};
+  g.keys.forEach(k=>{ delete state.customerNotes[k]; });
+  if(v) state.customerNotes[g.keys[0]] = v;
+  logActivity(`ملاحظة على زبونة: ${v ? "حُفظت" : "انمسحت"}`);
+  saveState(); showToast(v ? "تم حفظ الملاحظة ✅" : "تم مسح الملاحظة"); render();
+}
+function customerCardHtml(){
+  const g = customerGroup; if(!g || !g.card) return "";
+  const c = g.card, loc = c.lastInv ? invoiceLocationLabels(c.lastInv) : null;
+  const addr = loc ? [loc.city, loc.zone, loc.address].filter(x=>x && x!=="-").join(" - ") : "";
+  const ch = CHAT_CHANNELS[c.channel];
+  return `<div class="section" style="background:#FBF7F1;margin-top:12px;padding:12px;">
+    ${c.vip?`<span class="tag gold">⭐ زبونة مميزة</span> `:""}${c.names.length?`<b>${ch?ch.icon+" ":""}${esc(c.names.join("، "))}</b>`:""}
+    <div style="font-size:12.5px;line-height:1.9;margin-top:4px;">📞 ${c.phones.map(esc).join(" / ")||"-"}<br>📍 ${esc(addr||"-")}</div>
+    <div class="field" style="margin-top:8px;"><label>📝 ملاحظتك على الزبونة (تبان لك انت بس)</label>
+      <textarea id="customerNoteBox" rows="2" placeholder="مثلاً: تحب الألوان الغامقة" style="width:100%;padding:8px;border:1px solid var(--border);border-radius:8px;font-family:inherit;font-size:14px;">${esc(customerNoteFor(c))}</textarea></div>
+    <button class="btn gold" onclick="saveCustomerNote()">💾 حفظ الملاحظة</button>
+  </div>`;
 }
 function customerListHtml(){
   const list = buildCustomerList();
@@ -6611,7 +6645,8 @@ function customerListHtml(){
     const ch = CHAT_CHANNELS[c.channel];
     return `<tr style="cursor:pointer;" onclick="openCustomer(${i})">
       <td>${i+1}</td>
-      <td>${c.names.length?`<b>${ch?ch.icon+" ":""}${esc(c.names.join("، "))}</b><br>`:""}${c.phones.map(esc).join("<br>")||"-"}</td>
+      <td>${c.vip?`<span class="tag gold" style="font-size:10.5px;">⭐ زبونة مميزة</span><br>`:""}${c.names.length?`<b>${ch?ch.icon+" ":""}${esc(c.names.join("، "))}</b><br>`:""}${c.phones.map(esc).join("<br>")||"-"}${customerNoteFor(c)?`<br><span style="font-size:11px;color:var(--muted);">📝 ${esc(customerNoteFor(c))}</span>`:""}</td>
+      <td>${c.lastInv?esc(invoiceLocationLabels(c.lastInv).city):"-"}</td>
       <td>${fmtNum(c.orders)}</td><td>${fmtNum(c.sales)}</td>
       <td><b>${fmt(c.total)}</b></td><td>${fmtNum(c.returnedPieces)}</td>
       <td>${c.lastTs?fmtDate(c.lastTs):"-"}</td></tr>`;
@@ -6623,7 +6658,7 @@ function customerListHtml(){
       ${sortBtn("total","💰 أكثر شراء")}${sortBtn("orders","🧾 أكثر طلبيات")}${sortBtn("recent","🆕 آخر من شرت")}${sortBtn("lapsed","⏳ اللي ما شرتش من مدة")}
     </div>
     <div class="table-wrap" style="max-height:560px;">
-      <table><thead><tr><th>#</th><th>اليوزر والهاتف</th><th>الطلبيات</th><th>بيع مؤكد</th><th>اللي شرته</th><th>قطع مرتجعة</th><th>آخر طلبية</th></tr></thead>
+      <table><thead><tr><th>#</th><th>اليوزر والهاتف</th><th>المدينة</th><th>الطلبيات</th><th>بيع مؤكد</th><th>اللي شرته</th><th>قطع مرتجعة</th><th>آخر طلبية</th></tr></thead>
       <tbody>${rows}</tbody></table>
     </div>`;
 }
@@ -6668,7 +6703,7 @@ function renderCustomersPage(){
       <div class="section-hint">اكتب رقم الهاتف (كامل ولا جزء منه) ولا اليوزر، ولا اختار زبونة من القائمة تحت</div>
       <input type="text" id="customerSearchBox" class="viewer-safe" placeholder="🔎 رقم الهاتف أو اسم الزبونة/اليوزر..." value="${esc(customerSearchTerm)}" oninput="searchCustomers(this.value)"
         style="width:100%;max-width:360px;padding:9px 10px;border:1px solid var(--border);border-radius:8px;font-family:inherit;font-size:13px;background:#FCFAF6;">
-      ${customerSearchTerm.trim() ? `${summaryHtml}
+      ${customerSearchTerm.trim() ? `${customerCardHtml()}${summaryHtml}
       <button class="btn ghost viewer-safe" style="margin-top:10px;" onclick="openCustomer(null)">↩ رجوع لكل الزبائن</button>
       <div class="table-wrap" style="margin-top:14px;max-height:500px;">
         <table><thead><tr><th>الفاتورة</th><th>التاريخ</th><th>الهاتف</th><th>العنوان</th><th>الحالة</th><th>الإجمالي</th><th>الأصناف</th></tr></thead>
