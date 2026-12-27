@@ -2350,6 +2350,38 @@ function render(){
   updateTitleBadge();
   if(currentView==="storeOrders") markStoreOrdersSeen();
 }
+// لما تتعاد رسمة الصفحة والمستخدم يكتب في خانة (بحث أو غيرها)، الخانة نفسها ما تتبدلش:
+// نبدلوا كل شي حواليها ونخلوها هي في بلاصتها، باش الكيبورد ما يتسكرش وما يضيعش اللي مكتوب
+function setMainHtmlKeepingFocus(main, html){
+  const live = document.activeElement;
+  const keep = live && live.id && main.contains(live) && /^(INPUT|TEXTAREA|SELECT)$/.test(live.tagName) && live.type!=="file" ? live : null;
+  if(!keep){ main.innerHTML = html; return; }
+  const tpl = document.createElement("div");
+  tpl.innerHTML = html;
+  const fresh = tpl.querySelector("#" + CSS.escape(keep.id));
+  const liveChain = [], tplChain = [];
+  for(let n = keep; n && n!==main; n = n.parentNode) liveChain.push(n);
+  for(let n = fresh; n && n!==tpl; n = n && n.parentNode) tplChain.push(n);
+  if(!fresh || liveChain.length!==tplChain.length || liveChain.some((n,i)=>n.tagName!==tplChain[i].tagName)){ main.innerHTML = html; return; }
+  liveChain.push(main); tplChain.push(tpl);
+  // من فوق لتحت: في كل مستوى نبدّلوا الإخوة ونخلّوا الفرع اللي فيه الخانة في مكانه
+  for(let i = liveChain.length-1; i>=1; i--){
+    const lp = liveChain[i], tp = tplChain[i], lc = liveChain[i-1], tc = tplChain[i-1];
+    if(i < liveChain.length-1){
+      Array.from(lp.attributes).forEach(a=>{ if(!tp.hasAttribute(a.name)) lp.removeAttribute(a.name); });
+      Array.from(tp.attributes).forEach(a=>{ if(lp.getAttribute(a.name)!==a.value) lp.setAttribute(a.name, a.value); });
+    }
+    Array.from(lp.childNodes).forEach(c=>{ if(c!==lc) lp.removeChild(c); });
+    let before = true;
+    Array.from(tp.childNodes).forEach(c=>{
+      if(c===tc){ before = false; return; }
+      if(before) lp.insertBefore(c, lc); else lp.appendChild(c);
+    });
+  }
+  // الخانة نفسها: نحدّثوا خصائصها من غير ما نلمسوا القيمة اللي يكتب فيها
+  Array.from(fresh.attributes).forEach(a=>{ if(a.name!=="value" && keep.getAttribute(a.name)!==a.value) keep.setAttribute(a.name, a.value); });
+  if(keep.tagName==="SELECT"){ keep.innerHTML = fresh.innerHTML; keep.value = fresh.value; }
+}
 function renderCore(){
   _catTotalsCache = {};
   if(currentRole==="viewer" && (currentView==="manage" || currentView==="inventory" || currentView==="accounts" || currentView==="backups" || currentView==="reps")){ currentView="dashboard"; }
@@ -2382,7 +2414,7 @@ function renderCore(){
     body = invSearchBoxHtml() + body;
   }
 
-  main.innerHTML = `
+  const mainHtml = `
     <div class="topbar">
       <div><div class="page-title">${title}</div><div class="page-sub">${sub}</div></div>
       <div style="display:flex;gap:10px;align-items:center;">
@@ -2394,6 +2426,7 @@ function renderCore(){
     <div class="scallop"></div>
     ${body}
   `;
+  setMainHtmlKeepingFocus(main, mainHtml);
   updateSaveIndicator();
   document.body.classList.toggle("viewer-mode", currentRole==="viewer");
   let badge = document.getElementById("viewerBadge");
@@ -2757,7 +2790,7 @@ function renderProducts(){
     <div class="section-title">🎨 البحث بالألوان</div>
     <div class="section-hint">اكتب اسم لون أو اختره من القائمة لمعرفة كل الأصناف المتوفرة به وكمياتها</div>
     <div class="form-row" style="margin:0;">
-      <div class="field" style="max-width:280px;"><input type="text" class="viewer-safe" placeholder="اكتب اسم لون..." value="${esc(colorSearchTerm)}" oninput="searchProductsByColor(this.value)"></div>
+      <div class="field" style="max-width:280px;"><input type="text" class="viewer-safe" id="colorSearchBox" placeholder="اكتب اسم لون..." value="${esc(colorSearchTerm)}" oninput="searchProductsByColor(this.value)"></div>
       <div class="field" style="max-width:280px;">
         <select class="viewer-safe" onchange="searchProductsByColor(this.value)">
           <option value="">اختر لوناً من القائمة...</option>
@@ -2770,7 +2803,7 @@ function renderProducts(){
   <div class="prod-layout">
     <div class="section" style="padding:12px;">
       <div class="section-title" style="margin-bottom:8px;">كل الأصناف</div>
-      <input type="text" class="viewer-safe" placeholder="🔎 ابحث عن صنف..." value="${esc(productSearchTerm)}" oninput="searchProducts(this.value)"
+      <input type="text" id="productSearchBox" class="viewer-safe" placeholder="🔎 ابحث عن صنف..." value="${esc(productSearchTerm)}" oninput="searchProducts(this.value)"
         style="width:100%;padding:8px 10px;border:1px solid var(--border);border-radius:8px;font-family:inherit;font-size:12.5px;margin-bottom:10px;background:#FCFAF6;">
       <div class="tabs" style="margin-bottom:12px;">
         <div class="tab ${shortageFilterMode==='all'?'active':''}" onclick="setShortageFilterMode('all')">الكل</div>
@@ -6544,7 +6577,7 @@ function renderCustomersPage(){
     <div class="section">
       <div class="section-title">👥 بحث عن زبون</div>
       <div class="section-hint">اكتب رقم الهاتف (كاملاً أو جزءاً منه) لعرض كل الفواتير المرتبطة به وتاريخ مشترياته</div>
-      <input type="text" class="viewer-safe" placeholder="🔎 رقم الهاتف أو اسم الزبونة/اليوزر..." value="${esc(customerSearchTerm)}" oninput="searchCustomers(this.value)"
+      <input type="text" id="customerSearchBox" class="viewer-safe" placeholder="🔎 رقم الهاتف أو اسم الزبونة/اليوزر..." value="${esc(customerSearchTerm)}" oninput="searchCustomers(this.value)"
         style="width:100%;max-width:360px;padding:9px 10px;border:1px solid var(--border);border-radius:8px;font-family:inherit;font-size:13px;background:#FCFAF6;">
       ${summaryHtml}
       <div class="table-wrap" style="margin-top:14px;max-height:500px;">
