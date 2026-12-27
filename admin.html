@@ -5814,7 +5814,7 @@ async function autoPublishCourierInvoices(){
 async function syncCourierSettlements(silent){
   if(!supabaseClient){ if(!silent) alert("يجب الاتصال بقاعدة البيانات السحابية أولاً."); return; }
   try{
-    const { data, error } = await supabaseClient.from("courier_settlements").select("*").eq("status","new");
+    const { data, error } = await supabaseClient.from("courier_settlements").select("*").eq("status","new").order("created_at", { ascending: true }); // بترتيب الوقت: تسوية وبعدها إلغاء تتطبق بنفس الترتيب
     if(error) throw error;
     let appliedCount = 0;
     const handledIds = [];
