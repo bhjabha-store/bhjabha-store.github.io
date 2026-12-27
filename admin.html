@@ -207,11 +207,18 @@ details ul{margin:6px 0 0;padding-right:16px;font-size:12px;color:var(--muted);}
 .invoice-modal-overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:9998;align-items:center;justify-content:center;padding:16px;}
 .invoice-modal-overlay.open{display:flex;}
 .invoice-modal-box{background:#fff;border-radius:12px;padding:16px 18px;max-width:640px;width:100%;max-height:96vh;overflow-y:auto;color:#222;}
-.inv-meta{display:grid;grid-template-columns:1fr 1fr;gap:1px 18px;margin-bottom:4px;}
+.inv-meta{display:grid;grid-template-columns:1fr;gap:1px 18px;margin-bottom:4px;}
 .inv-meta div{font-size:12.5px;color:#444;line-height:1.55;}
 .inv-table th{padding:4px 6px !important;font-size:11.5px !important;}
 .inv-table td{padding:3px 6px !important;font-size:12.5px !important;}
-@media (max-width:600px){ .inv-meta{grid-template-columns:1fr;} }
+/* جدول الفاتورة يجي على قد الشاشة: اسم الصنف ينزل لسطرين، والأرقام تقعد في سطر */
+.invoice-modal-box .inv-table td, .invoice-modal-box .inv-table th{white-space:normal;}
+.invoice-modal-box .inv-table td:not(:first-child), .invoice-modal-box .inv-table th:not(:first-child){white-space:nowrap;}
+@media (max-width:600px){ .invoice-modal-box{padding:14px 12px;} .invoice-modal-box .inv-table td, .invoice-modal-box .inv-table th{padding:4px 4px !important;} }
+.inv-return-note{margin-top:12px;padding:10px 12px;border:1px solid #E9E1D3;border-radius:10px;background:#FBF7F1;font-size:12.5px;line-height:1.8;color:#5a4f44;}
+.inv-pay-lines{display:flex;flex-wrap:wrap;gap:4px 24px;margin-top:6px;}
+.inv-pay-lines div{font-weight:800;font-size:13.5px;color:#222;}
+.phone-copy{padding:1px 7px !important;min-height:0 !important;font-size:11px !important;margin-inline-start:4px;}
 .invoice-modal-actions{display:flex;gap:8px;margin-top:16px;flex-wrap:wrap;}
 .invoice-modal-actions button{flex:1;min-width:100px;padding:11px;border:none;border-radius:8px;font-weight:700;cursor:pointer;background:var(--wine);color:#fff;font-size:13px;}
 .invoice-modal-box table td{padding:6px 8px;border-bottom:1px solid #eee;font-size:13px;}
@@ -258,7 +265,7 @@ details ul{margin:6px 0 0;padding-right:16px;font-size:12px;color:var(--muted);}
     <div id="invoiceModalContent"></div>
     <div class="invoice-modal-actions no-print">
       <button onclick="window.print()">🖨 طباعة</button>
-      <button onclick="shareCurrentInvoice()">📤 إرسال للزبون</button>
+      <button onclick="copyInvoiceImage()">📋 نسخ الفاتورة كصورة</button>
       <button onclick="closeInvoiceModal()" style="background:var(--muted);">✖ إغلاق</button>
     </div>
   </div>
@@ -1571,8 +1578,77 @@ function statusColorBadge(color, label){
 }
 
 const STORE_NAME = "متجر بحجابها";
+const INVOICE_RETURN_NOTE = "زبونتنا الكريمة 🤍 عند طلب أكثر من قطعة، يكون الاختيار باللون فقط دون تجربة أو قياس، وتُرجَع الأخرى كما وصلت. بعد الاستلام والدفع ومغادرة المندوب، لا يمكن الإرجاع أو الاستبدال.";
+/* زر نسخ رقم الهاتف (ما يطلعش في الطباعة ولا في صورة الفاتورة) */
+function phoneCopyBtnHtml(phone){
+  const ph = String(phone||"").trim();
+  if(!ph || ph==="-") return "";
+  return ` <button class="btn ghost viewer-safe no-print phone-copy" data-html2canvas-ignore="true" onclick="event.stopPropagation();copyPhoneNumber('${esc(ph).replace(/'/g,"")}')">📋 نسخ</button>`;
+}
+function copyPhoneNumber(phone){
+  copyTextSilent(phone);
+  showToast(`📋 تم نسخ الرقم ${phone}`);
+}
+function phonesCellHtml(inv){
+  return `${esc(inv.phone1||"-")}${phoneCopyBtnHtml(inv.phone1)}${inv.phone2?`<br>${esc(inv.phone2)}${phoneCopyBtnHtml(inv.phone2)}`:""}`;
+}
+/* نسخ الفاتورة كصورة وحدة كاملة (من اسم المتجر لين ملاحظة الإرجاع) */
+let _h2cPromise = null;
+function loadHtml2Canvas(){
+  if(window.html2canvas) return Promise.resolve(window.html2canvas);
+  if(!_h2cPromise){
+    _h2cPromise = new Promise((resolve, reject)=>{
+      const sc = document.createElement("script");
+      sc.src = "https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js";
+      sc.onload = ()=> resolve(window.html2canvas);
+      sc.onerror = ()=>{ _h2cPromise = null; reject(new Error("load failed")); };
+      document.head.appendChild(sc);
+    });
+  }
+  return _h2cPromise;
+}
+async function renderInvoiceImageBlob(){
+  const h2c = await loadHtml2Canvas();
+  const src = document.getElementById("invoiceModalContent");
+  // نسخة خارج الشاشة بعرض ثابت ومن غير تصغير، باش الصورة تطلع كاملة وواضحة
+  const holder = document.createElement("div");
+  holder.style.cssText = "position:fixed;left:-10000px;top:0;width:560px;background:#fff;padding:18px 20px;direction:rtl;color:#222;font-family:inherit;";
+  holder.className = "invoice-modal-box";
+  holder.innerHTML = src.innerHTML;
+  holder.querySelectorAll('[data-html2canvas-ignore]').forEach(el=>el.remove());
+  holder.querySelectorAll('[style*="zoom"]').forEach(el=>{ el.style.zoom = "1"; });
+  document.body.appendChild(holder);
+  try{
+    const canvas = await h2c(holder, {scale:2, backgroundColor:"#ffffff", useCORS:true, logging:false});
+    return await new Promise(res=> canvas.toBlob(b=>res(b), "image/png"));
+  } finally {
+    holder.remove();
+  }
+}
+async function copyInvoiceImage(){
+  const blobPromise = renderInvoiceImageBlob();
+  try{
+    if(navigator.clipboard && navigator.clipboard.write && window.ClipboardItem){
+      await navigator.clipboard.write([new ClipboardItem({"image/png": blobPromise})]);
+      showToast("📋 تم نسخ الفاتورة كصورة — الصقها في المحادثة");
+      return;
+    }
+  }catch(e){ /* نكمّلوا بالتنزيل */ }
+  try{
+    const blob = await blobPromise;
+    if(!blob) throw new Error("no image");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "فاتورة-" + todayStr() + ".png";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(a.href), 4000);
+    showToast("ما قدرتش ننسخ الصورة، فنزّلتها كملف ✅");
+  }catch(e){
+    alert("تعذّر تجهيز صورة الفاتورة. تأكد من النت وحاول مرة ثانية.");
+  }
+}
 let currentInvoiceShareText = "";
-function showInvoiceModal(title, metaLines, headerCells, bodyRowsHtml, totalLines, shareText){
+function showInvoiceModal(title, metaLines, headerCells, bodyRowsHtml, totalLines, shareText, footerHtml){
   currentInvoiceShareText = shareText || "";
   const metaHtml = `<div class="inv-meta">` + metaLines.map(l=>`<div>${l}</div>`).join('') + `</div>`;
   const totalHtml = `<div style="display:flex;flex-wrap:wrap;gap:4px 24px;margin-top:8px;padding-top:6px;border-top:2px solid #ddd;">` + totalLines.map(l=>`<div style="font-weight:800;font-size:13.5px;color:#222;">${l}</div>`).join('') + `</div>`;
@@ -1591,6 +1667,7 @@ function showInvoiceModal(title, metaLines, headerCells, bodyRowsHtml, totalLine
       <tbody style="font-size:13px;color:#222;">${bodyRowsHtml}</tbody>
     </table>
     ${totalHtml}
+    ${footerHtml||""}
     </div>
   `;
   document.getElementById("invoiceModalContent").innerHTML = content;
@@ -1801,9 +1878,18 @@ function printPendingInvoice(id){
   const totalQty = invoiceTotalQty(inv.items);
   const rows = buildInvoiceItemRowsHtml(inv.items);
   const statusText = inv.status==='pending'?'معلقة':(inv.status==='resolved'?'مؤكدة (بيع)':'مرتجعة بالكامل');
-  const meta = [`التاريخ: ${esc(inv.date)}`, `الهاتف 1: ${esc(inv.phone1||'-')}`, `الهاتف 2: ${esc(inv.phone2||'-')}`, `العنوان: ${esc(inv.city||'-')}`];
-  if(inv.zone) meta.push(`المنطقة: ${esc(inv.zone)}`, `سعر التوصيل: ${fmt(inv.deliveryPrice||0)}`);
+  const loc = invoiceLocationLabels(inv);
+  const addressLine = [loc.city, loc.zone, loc.address].filter(x=>x && x!=="-").join(" - ") || "-";
+  const meta = [`التاريخ: ${esc(inv.date)}`, `الهاتف 1: ${esc(inv.phone1||'-')}${phoneCopyBtnHtml(inv.phone1)}`, `الهاتف 2: ${esc(inv.phone2||'-')}${phoneCopyBtnHtml(inv.phone2)}`, `العنوان: ${esc(addressLine)}`];
+  if(Number(inv.deliveryPrice)>0) meta.push(`سعر التوصيل: ${fmt(inv.deliveryPrice||0)}`);
   meta.push(`الحالة: ${esc(statusText)}`);
+  if(inv.notes && String(inv.notes).trim()) meta.push(`ملاحظة: ${esc(String(inv.notes).trim())}`);
+  // العربون والباقي عند الاستلام (لو الفاتورة فيها دفعة مقدمة)
+  const deposit = invoicePrepaidTotal(inv);
+  // العربون من سعر الطلبية بس، والتوصيل سعره مفصول: الباقي = الإجمالي − العربون
+  const remaining = Math.round(Math.max(0, (Number(inv.totalAmount)||0) - deposit)*100)/100;
+  const payLinesHtml = deposit>0.009 ? `<div class="inv-pay-lines"><div>العربون: ${fmt(deposit)}</div><div>الباقي عند الاستلام: ${fmt(remaining)}</div>${Number(inv.deliveryPrice)>0?`<div>التوصيل: ${fmt(inv.deliveryPrice)}</div>`:""}</div>` : "";
+  const footerHtml = payLinesHtml + `<div class="inv-return-note">${esc(INVOICE_RETURN_NOTE)}</div>`;
   const shareLines = [STORE_NAME, `فاتورة ${cityGroupLabel(inv.cityGroup)} #${inv.number}`, `التاريخ: ${inv.date}`, `الهاتف 1: ${inv.phone1||'-'}`, `الهاتف 2: ${inv.phone2||'-'}`, `العنوان: ${inv.city||'-'}`];
   if(inv.zone) shareLines.push(`المنطقة: ${inv.zone}`, `سعر التوصيل: ${fmt(inv.deliveryPrice||0)}`);
   shareLines.push("", "الأصناف:");
@@ -1813,7 +1899,7 @@ function printPendingInvoice(id){
     meta,
     ['الصنف','اللون','السعر','العدد','الإجمالي'], rows,
     [`إجمالي عدد القطع: ${fmtNum(totalQty)}`, `الإجمالي: ${fmt(inv.totalAmount)}`],
-    shareLines.join("\n"));
+    shareLines.join("\n"), footerHtml);
 }
 function accountTagClass(a){ return a==='cash'?'gold':(a==='card'?'teal':''); }
 function accountOptionsHtml(selected){
@@ -3983,6 +4069,7 @@ async function confirmAssignCourier(){
     `👤 ${type==="owner"?"صاحب المتجر بهاء":(type==="rep"?"المندوب: "+courierName:"شركة: "+courierName)}\n` +
     invoicePlaceTelegram(inv) + invoiceChatTelegram(inv) +
     `📞 ${inv.phone1||"-"}\n` +
+    (inv.notes && String(inv.notes).trim() ? `📝 ملاحظة: ${esc(String(inv.notes).trim())}\n` : "") +
     `💰 الإجمالي: ${fmtNum(inv.totalAmount)}`
   );
   assigningInvoiceId = null; assignCourierType = "owner"; assignSelectedId = ""; assignNewName = ""; assignNewPin = "";
@@ -4557,7 +4644,7 @@ function renderPendingPage(){
       ? `<button class="btn gold" onclick="startResolvePending('${inv.id}')">🔄 تحقق من التوفر</button>`
       : `<button class="btn gold viewer-safe" onclick="startAssignCourier('${inv.id}')">🚚 تحويل للتوصيل</button>`;
     return `
-    <tr style="${inv.status==='shortage'?'background:var(--danger-soft);':''}"><td><span class="invoice-badge">${cityGroupLabel(inv.cityGroup)} #${inv.number}</span>${chatCellHtml(inv)}</td><td>${fmtDate(inv.date)}</td><td>${esc(inv.phone1||"-")}${inv.phone2?" / "+esc(inv.phone2):""}</td>
+    <tr style="${inv.status==='shortage'?'background:var(--danger-soft);':''}"><td><span class="invoice-badge">${cityGroupLabel(inv.cityGroup)} #${inv.number}</span>${chatCellHtml(inv)}</td><td>${fmtDate(inv.date)}</td><td>${phonesCellHtml(inv)}</td>
       <td>${esc(loc.city)}</td><td>${esc(loc.zone)}</td><td>${esc(loc.address)}</td>
       <td>${fmtNum(qty)}</td><td>${fmt(inv.totalAmount)}${prepaidCellHtml(inv)}</td><td>${statusTag(inv.status)}</td>
       <td><details><summary>عرض (${inv.items.length})</summary><ul>${itemsHtml}</ul></details></td>
@@ -4693,7 +4780,7 @@ function renderInDeliveryPage(){
         ? `<button class="btn gold viewer-safe" onclick="startCourierManualSettle('${inv.id}')">📝 تسجيل التسليم يدوياً</button><button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost" onclick="undoAssignCourier('${inv.id}')">↩ إلغاء التحويل</button><button class="btn ghost" onclick="cancelOrder('${inv.id}')" style="color:var(--danger);border-color:var(--danger);">❌ إلغاء الطلبية</button>`
         : `<button class="btn gold viewer-safe" onclick="startResolvePending('${inv.id}')">✅ تسوية</button><button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost" onclick="undoAssignCourier('${inv.id}')">↩ إلغاء التحويل</button><button class="btn ghost" onclick="cancelOrder('${inv.id}')" style="color:var(--danger);border-color:var(--danger);">❌ إلغاء الطلبية</button>`));
     return `
-    <tr style="${nonReceipt?statusColorStyle('red'):''}"><td><span class="invoice-badge">${cityGroupLabel(inv.cityGroup)} #${inv.number}</span>${chatCellHtml(inv)}</td><td>${fmtDate(inv.date)}</td><td>${esc(inv.phone1||"-")}${inv.phone2?" / "+esc(inv.phone2):""}</td>
+    <tr style="${nonReceipt?statusColorStyle('red'):''}"><td><span class="invoice-badge">${cityGroupLabel(inv.cityGroup)} #${inv.number}</span>${chatCellHtml(inv)}</td><td>${fmtDate(inv.date)}</td><td>${phonesCellHtml(inv)}</td>
       ${nameCell}<td>${esc(loc.city)}</td><td>${esc(loc.zone)}</td><td>${esc(loc.address)}</td>
       <td>${fmtNum(qty)}</td><td>${fmt(inv.totalAmount)}${prepaidCellHtml(inv)}</td>
       <td style="display:flex;flex-direction:column;align-items:flex-start;gap:6px;">${returnBadge}<div style="display:flex;gap:6px;flex-wrap:wrap;">${actionButtons}</div></td></tr>`;
