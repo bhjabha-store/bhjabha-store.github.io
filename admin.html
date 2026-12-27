@@ -4688,8 +4688,8 @@ function renderPendingPage(){
       </div>
       <div class="form-row">
         <div class="field"><label>التاريخ</label><input type="date" id="pd_date" value="${pdDraftDate || todayStr()}" onchange="pdDraftDate=this.value"></div>
-        <div class="field"><label>رقم الهاتف 1</label><input type="text" id="pd_phone1" value="${esc(pdDraftPhone1)}" onchange="pdDraftPhone1=this.value" placeholder="رقم العميل الأول"></div>
-        <div class="field"><label>رقم الهاتف 2</label><input type="text" id="pd_phone2" value="${esc(pdDraftPhone2)}" onchange="pdDraftPhone2=this.value" placeholder="رقم إضافي (اختياري)"></div>
+        <div class="field"><label>رقم الهاتف 1</label><input type="text" id="pd_phone1" value="${esc(pdDraftPhone1)}" oninput="pdDraftPhone1=this.value" onchange="pdDraftPhone1=this.value" placeholder="رقم العميل الأول"></div>
+        <div class="field"><label>رقم الهاتف 2</label><input type="text" id="pd_phone2" value="${esc(pdDraftPhone2)}" oninput="pdDraftPhone2=this.value" onchange="pdDraftPhone2=this.value" placeholder="رقم إضافي (اختياري)"></div>
         <div class="field"><label>التصنيف</label>
           <select id="pd_cityGroup" ${editingPendingId?'disabled':''} onchange="onPdCityGroupChange(this.value)">
             <option value="tripoli" ${pdDraftCityGroup==='tripoli'?'selected':''}>طرابلس</option>
@@ -4706,14 +4706,14 @@ function renderPendingPage(){
             ${state.deliveryZones.map(z=>`<option value="${esc(z.name)}" ${pdDraftZone===z.name?'selected':''}>${esc(z.name)} (${fmtNum(z.price)})</option>`).join("")}
           </select>
         </div>
-        <div class="field"><label>سعر التوصيل</label><input type="number" step="0.01" id="pd_deliveryPrice" value="${esc(pdDraftDeliveryPrice)}" onchange="pdDraftDeliveryPrice=this.value" placeholder="0"></div>
+        <div class="field"><label>سعر التوصيل</label><input type="number" step="0.01" id="pd_deliveryPrice" value="${esc(pdDraftDeliveryPrice)}" oninput="pdDraftDeliveryPrice=this.value" onchange="pdDraftDeliveryPrice=this.value" placeholder="0"></div>
       </div>` : ""}
       <div class="form-row">
         ${pdDraftCityGroup==="other" ? `
-        <div class="field"><label>المدينة</label><input type="text" id="pd_otherCityName" value="${esc(pdDraftOtherCityName)}" onchange="pdDraftOtherCityName=this.value" placeholder="اسم المدينة"></div>
-        <div class="field"><label>المنطقة</label><input type="text" id="pd_otherZone" value="${esc(pdDraftOtherZone)}" onchange="pdDraftOtherZone=this.value" placeholder="اسم المنطقة/الحي"></div>` : ""}
-        <div class="field"><label>العنوان</label><input type="text" id="pd_city" value="${esc(pdDraftCity)}" onchange="pdDraftCity=this.value" placeholder="عنوان العميل (اختياري)"></div>
-        <div class="field"><label>ملاحظات</label><input type="text" id="pd_notes" value="${esc(pdDraftNotes)}" onchange="pdDraftNotes=this.value" placeholder="اختياري"></div>
+        <div class="field"><label>المدينة</label><input type="text" id="pd_otherCityName" value="${esc(pdDraftOtherCityName)}" oninput="pdDraftOtherCityName=this.value" onchange="pdDraftOtherCityName=this.value" placeholder="اسم المدينة"></div>
+        <div class="field"><label>المنطقة</label><input type="text" id="pd_otherZone" value="${esc(pdDraftOtherZone)}" oninput="pdDraftOtherZone=this.value" onchange="pdDraftOtherZone=this.value" placeholder="اسم المنطقة/الحي"></div>` : ""}
+        <div class="field"><label>العنوان</label><input type="text" id="pd_city" value="${esc(pdDraftCity)}" oninput="pdDraftCity=this.value" onchange="pdDraftCity=this.value" placeholder="عنوان العميل (اختياري)"></div>
+        <div class="field"><label>ملاحظات</label><input type="text" id="pd_notes" value="${esc(pdDraftNotes)}" oninput="pdDraftNotes=this.value" onchange="pdDraftNotes=this.value" placeholder="اختياري"></div>
         <div class="field" style="grid-column:1/-1;"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="checkbox" id="pd_chooseColor" ${pdDraftChooseColor?"checked":""} onchange="pdDraftChooseColor=this.checked" style="width:auto;margin:0;"> الزبونة طالبة تختار بين أكثر من شاربة (تبان ملاحظة الاختيار باللون في الفاتورة)</label></div>
       </div>
 
