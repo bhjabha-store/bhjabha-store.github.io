@@ -37,9 +37,9 @@ create or replace function private.courier_place(p_inv jsonb)
 returns text language sql immutable set search_path = public as $$
   select '🏙 المدينة: ' || private.h(case when p_inv ->> 'cityGroup' = 'tripoli' then 'طرابلس'
                                          else coalesce(nullif(trim(p_inv ->> 'otherCityName'), ''), '-') end) || E'\n'
-      || '📍 المنطقة: ' || private.h(coalesce(nullif(trim(case when p_inv ->> 'cityGroup' = 'tripoli' then p_inv ->> 'zone'
-                                                                else p_inv ->> 'otherZone' end), ''), '-')) || E'\n'
-      || '🏠 العنوان: ' || private.h(coalesce(nullif(trim(p_inv ->> 'city'), ''), '-')) || E'\n';
+      || '🏠 العنوان: ' || private.h(coalesce(nullif(trim(
+           case when coalesce(trim(case when p_inv ->> 'cityGroup' = 'tripoli' then p_inv ->> 'zone' else p_inv ->> 'otherZone' end), '') = '' then p_inv ->> 'city'
+                else trim(case when p_inv ->> 'cityGroup' = 'tripoli' then p_inv ->> 'zone' else p_inv ->> 'otherZone' end) || coalesce(' - ' || nullif(trim(p_inv ->> 'city'), ''), '') end), ''), '-')) || E'\n';
 $$;
 
 create or replace function private.notify_courier_return()

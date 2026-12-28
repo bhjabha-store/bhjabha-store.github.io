@@ -112,7 +112,15 @@ let settleItems = [];
 let settlePayments = [];
 // التسوية بأزرار السوم: كل قطعة زر بروحه، والقطع المختارة هي اللي خذتها الزبونة
 let settleInfoOpen = {};
-let expandedId = null; // الطلبية المفتوحة بتفاصيلها، والباقي مسكّرين
+let expandedId = null;
+// المنطقة انلغت: العنوان يشمل كل شي (لو بيانات قديمة فيها منطقة بروحها، تنزل في أول العنوان)
+function fullAddress(inv){
+  const z = String((inv.cityGroup==="other" ? inv.otherZone : inv.zone) || "").trim();
+  const a = String(inv.city || "").trim();
+  if(!z || z==="-") return a;
+  if(a && a.indexOf(z)===0) return a;
+  return a ? z + " - " + a : z;
+} // الطلبية المفتوحة بتفاصيلها، والباقي مسكّرين
 function toggleExpand(invId){ expandedId = expandedId===invId ? null : invId; render(); }          // "i:n" -> تفاصيل القطعة ظاهرة
 let settlePay = {cash:"", card:"", transfers:""}; // تقسيم المبلغ على كاش وبطاقة وحوالة
 
@@ -287,7 +295,7 @@ function render(){
     if(!isOpen){
       const nr = activeTab==="in_delivery" && !!inv.nonReceiptReason;
       const cc = nr ? "red" : (activeTab==="delivered" ? getInvoiceCardColor(inv) : null);
-      const place = [inv.cityGroup==="other" && inv.otherCityName ? inv.otherCityName : (inv.cityGroup==="other" ? "" : "طرابلس"), inv.cityGroup==="other" ? inv.otherZone : inv.zone, inv.city].filter(x=>x && String(x).trim() && x!=="-").join(" - ");
+      const place = [inv.cityGroup==="other" && inv.otherCityName ? inv.otherCityName : (inv.cityGroup==="other" ? "" : "طرابلس"), fullAddress(inv)].filter(x=>x && String(x).trim() && x!=="-").join(" - ");
       return `
       <div class="invoice-card" style="${cardColorStyle(cc)}cursor:pointer;padding:12px 14px;" onclick="toggleExpand('${inv.id}')">
         <div class="invoice-head" style="margin-bottom:4px;">
@@ -315,8 +323,7 @@ function render(){
           📅 ${esc(inv.date)}<br>
           📞 ${esc(inv.phone1||"-")} <button class="btn ghost" style="padding:2px 8px;font-size:10.5px;" onclick="copyPhone('${esc(inv.phone1||"").replace(/'/g,"\\'")}')">📋 نسخ</button><br>
           ${inv.phone2 ? `📞 ${esc(inv.phone2)} <button class="btn ghost" style="padding:2px 8px;font-size:10.5px;" onclick="copyPhone('${esc(inv.phone2||"").replace(/'/g,"\\'")}')">📋 نسخ</button><br>` : ""}
-          📍 ${inv.cityGroup==="other" && inv.otherCityName ? esc(inv.otherCityName)+" — ":""}${esc(inv.city||"-")}
-          ${inv.zone ? `<br>🗺 ${esc(inv.zone)}` : ""}
+          📍 ${inv.cityGroup==="other" && inv.otherCityName ? esc(inv.otherCityName)+" — ":""}${esc(fullAddress(inv)||"-")}
           ${inv.notes ? `<br>📝 ${esc(inv.notes)}` : ""}
           <br>🚚 قيمة التوصيل: <b>${fmt(inv.deliveryPrice||0)}</b>
         </div>

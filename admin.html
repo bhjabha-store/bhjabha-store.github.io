@@ -1568,11 +1568,18 @@ async function checkMoneyDate(date, opts){
 function esc(s){ return (s||"").toString().replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
 function cityGroupOf(city){ return (city||"").trim().includes("طرابلس") ? "tripoli" : "other"; }
 function cityGroupLabel(g){ return g==="tripoli" ? "طرابلس" : "مدن أخرى"; }
+// خانة «المنطقة» انلغت: المنطقة تنزل في أول العنوان. الفواتير القديمة اللي فيها منطقة محفوظة تبان «المنطقة - العنوان»
+function invoiceFullAddress(inv){
+  const z = String((inv && (inv.cityGroup==="tripoli" ? inv.zone : inv.otherZone)) || "").trim();
+  const a = String((inv && inv.city) || "").trim();
+  if(!z || z==="-") return a;
+  if(a && a.indexOf(z)===0) return a;
+  return a ? `${z} - ${a}` : z;
+}
 function invoiceLocationLabels(inv){
   const city = inv.cityGroup==="tripoli" ? "طرابلس" : (inv.otherCityName || "-");
-  const zone = inv.cityGroup==="tripoli" ? (inv.zone || "-") : (inv.otherZone || "-");
-  const address = inv.city || "-";
-  return { city, zone, address };
+  const address = invoiceFullAddress(inv) || "-";
+  return { city, zone: "", address };
 }
 function getInvoiceStatusColor(inv){
   if(inv.status==="cancelled") return "red";
@@ -1914,7 +1921,7 @@ function printPendingInvoice(id){
   const rows = buildInvoiceItemRowsHtml(inv.items);
   const statusText = inv.status==='pending'?'معلقة':(inv.status==='resolved'?'مؤكدة (بيع)':'مرتجعة بالكامل');
   const loc = invoiceLocationLabels(inv);
-  const addressLine = [loc.city, loc.zone, loc.address].filter(x=>x && x!=="-").join(" - ") || "-";
+  const addressLine = [loc.city, loc.address].filter(x=>x && x!=="-").join(" - ") || "-";
   const meta = [`التاريخ: ${esc(inv.date)}`, `الهاتف 1: ${esc(inv.phone1||'-')}${phoneCopyBtnHtml(inv.phone1)}`, `الهاتف 2: ${esc(inv.phone2||'-')}${phoneCopyBtnHtml(inv.phone2)}`, `العنوان: ${esc(addressLine)}`];
   if(Number(inv.deliveryPrice)>0) meta.push(`سعر التوصيل: ${fmt(inv.deliveryPrice||0)}`);
   meta.push(`الحالة: ${esc(statusText)}`);
@@ -1925,8 +1932,8 @@ function printPendingInvoice(id){
   const remaining = Math.round(Math.max(0, (Number(inv.totalAmount)||0) - deposit)*100)/100;
   const payLinesHtml = deposit>0.009 ? `<div class="inv-pay-lines"><div>العربون: ${fmt(deposit)}</div><div>الباقي عند الاستلام: ${fmt(remaining)}</div>${Number(inv.deliveryPrice)>0?`<div>التوصيل: ${fmt(inv.deliveryPrice)}</div>`:""}</div>` : "";
   const footerHtml = payLinesHtml + `<div class="inv-return-note">${esc(invoiceReturnNote(inv))}</div>`;
-  const shareLines = [STORE_NAME, `فاتورة ${cityGroupLabel(inv.cityGroup)} #${inv.number}`, `التاريخ: ${inv.date}`, `الهاتف 1: ${inv.phone1||'-'}`, `الهاتف 2: ${inv.phone2||'-'}`, `العنوان: ${inv.city||'-'}`];
-  if(inv.zone) shareLines.push(`المنطقة: ${inv.zone}`, `سعر التوصيل: ${fmt(inv.deliveryPrice||0)}`);
+  const shareLines = [STORE_NAME, `فاتورة ${cityGroupLabel(inv.cityGroup)} #${inv.number}`, `التاريخ: ${inv.date}`, `الهاتف 1: ${inv.phone1||'-'}`, `الهاتف 2: ${inv.phone2||'-'}`, `العنوان: ${[loc.city, loc.address].filter(x=>x && x!=="-").join(" - ") || '-'}`];
+  if(Number(inv.deliveryPrice)>0) shareLines.push(`سعر التوصيل: ${fmt(inv.deliveryPrice||0)}`);
   shareLines.push("", "الأصناف:");
   shareLines.push(...buildInvoiceItemShareLines(inv.items));
   shareLines.push("", `إجمالي عدد القطع: ${fmtNum(totalQty)}`, `الإجمالي: ${fmt(inv.totalAmount)}`);
@@ -3403,8 +3410,7 @@ function invoiceChatTelegram(inv){
 }
 function invoicePlaceTelegram(inv){
   const city = inv.cityGroup==="tripoli" ? "طرابلس" : (inv.otherCityName||"-");
-  const zone = (inv.cityGroup==="tripoli" ? inv.zone : inv.otherZone) || "-";
-  return `🏙 المدينة: ${esc(city)}\n📍 المنطقة: ${esc(zone)}\n🏠 العنوان: ${esc(inv.city||"-")}\n`;
+  return `🏙 المدينة: ${esc(city)}\n🏠 العنوان: ${esc(invoiceFullAddress(inv)||"-")}\n`;
 }
 function dailyReportData(){
   const today = todayStr();
@@ -3846,14 +3852,14 @@ function renderSalesPage(){
         : (color==="orange" ? statusColorBadge("orange","🟠 مرتجع كامل") : (color==="yellow" ? statusColorBadge("yellow","🟡 مرتجع جزئي") : statusColorBadge("green","🟢 مكتملة")));
       return `
       <tr style="${statusColorStyle(color)}"><td>${numberCell}</td><td>${fmtDate(r.date)}</td><td>${esc(r.phone1||"-")}${r.phone2?" / "+esc(r.phone2):""}</td>
-        <td>${esc(loc.city)}</td><td>${esc(loc.zone)}</td><td>${esc(loc.address)}</td>
+        <td>${esc(loc.city)}</td><td>${esc(loc.address)}</td>
         <td>${fmtNum(qty)}</td><td>${fmt(r.totalAmount)}</td><td>${esc(paymentsSummary(r.payments))}${r.cardFeeApplied?` <span class="tag">عمولة ${fmtNum(r.cardFeeAmount)}</span>`:""}${r.isCancelled && r.prepaidLeft>0.009?` <span class="tag">💳 عربون باقي في الحساب ${fmtNum(r.prepaidLeft)}</span>`:""}</td>
         <td>${statusCell}</td>
         <td><details><summary>عرض (${r.items.length})</summary><ul>${r.items.map(it=>`<li>${esc(itemFullLabel(it))}${it.color?" — "+esc(it.color):""}: ${fmtNum(it.qty)} × ${fmtNum(it.price)} = ${fmtNum(it.total)}</li>`).join("")}</ul></details></td>
         <td style="display:flex;gap:6px;flex-wrap:wrap;">${editButtons}${cancelButton}${refundButton}<button class="btn ghost viewer-safe" onclick="printSalesRecord(${r.number}, '${r.cityGroup}')">🖨 طباعة</button></td></tr>`;
     }).join("") || `<tr><td colspan="11" class="empty-row">لا توجد فواتير في هذا التصنيف بعد</td></tr>`;
     return `<div class="table-wrap" style="max-height:500px;">
-      <table><thead><tr><th>الفاتورة</th><th>التاريخ</th><th>الهاتف</th><th>المدينة</th><th>المنطقة</th><th>العنوان</th><th>عدد القطع</th><th>الإجمالي</th><th>طريقة الدفع</th><th>الحالة</th><th>الأصناف</th><th></th></tr></thead>
+      <table><thead><tr><th>الفاتورة</th><th>التاريخ</th><th>الهاتف</th><th>المدينة</th><th>العنوان</th><th>عدد القطع</th><th>الإجمالي</th><th>طريقة الدفع</th><th>الحالة</th><th>الأصناف</th><th></th></tr></thead>
       <tbody>${rows}</tbody></table>
     </div>`;
   };
@@ -3903,14 +3909,12 @@ async function savePendingInvoice(){
   const phone1 = document.getElementById("pd_phone1").value;
   const phone2 = document.getElementById("pd_phone2").value;
   const cityGroup = document.getElementById("pd_cityGroup").value;
-  const zoneEl = document.getElementById("pd_zone");
   const deliveryPriceEl = document.getElementById("pd_deliveryPrice");
-  const zone = cityGroup==="tripoli" && zoneEl ? zoneEl.value : "";
+  const zone = ""; // المنطقة تنكتب في أول العنوان
   const deliveryPrice = cityGroup==="tripoli" && deliveryPriceEl ? (parseFloat(deliveryPriceEl.value)||0) : 0;
   const otherCityNameEl = document.getElementById("pd_otherCityName");
   const otherCityName = cityGroup==="other" && otherCityNameEl ? otherCityNameEl.value : "";
-  const otherZoneEl = document.getElementById("pd_otherZone");
-  const otherZone = cityGroup==="other" && otherZoneEl ? otherZoneEl.value : "";
+  const otherZone = "";
   const city = document.getElementById("pd_city").value;
   const notes = document.getElementById("pd_notes").value;
   const chooseEl = document.getElementById("pd_chooseColor");
@@ -3992,7 +3996,7 @@ async function savePendingInvoice(){
       setTimeout(()=>finalizeConfirmedStoreOrder(orderId, invoice), 0);
     } else sendAdminTelegramNotification(
       `🆕 <b>طلب جديد #${invoice.number}</b>\n` +
-      `📍 ${cityGroupLabel(cityGroup)}${zone?" — "+zone:""}${otherCityName?" — "+otherCityName:""}\n` +
+      `📍 ${cityGroupLabel(cityGroup)}${otherCityName?" — "+otherCityName:""}${city?" — "+city:""}\n` +
       `📞 ${phone1||"-"}\n` +
       `💰 الإجمالي: ${fmtNum(invoice.totalAmount)}`
     );
@@ -4008,7 +4012,7 @@ function editPendingInvoice(id){
   pdDraftItems = inv.items.map(it=>({catId:it.catId, catName:it.catName, color:it.color, price:it.price, qty:it.qty, total: Math.round((it.price||0)*(it.qty||0)*100)/100}));
   pdDraftDate = inv.date; pdDraftCityGroup = inv.cityGroup; pdDraftPhone1 = inv.phone1||""; pdDraftPhone2 = inv.phone2||"";
   if(currentView!=="pending") currentView = "pending"; // نموذج التعديل في صفحة «فواتير مبدئية»
-  pdDraftZone = inv.zone||""; pdDraftDeliveryPrice = inv.deliveryPrice||""; pdDraftOtherCityName = inv.otherCityName||""; pdDraftOtherZone = inv.otherZone||""; pdDraftCity = inv.city; pdDraftNotes = inv.notes; pdDraftChooseColor = !!inv.chooseColor; pdDraftChannel = inv.channel||""; pdDraftChatName = inv.chatName||"";
+  pdDraftZone = ""; pdDraftDeliveryPrice = inv.deliveryPrice||""; pdDraftOtherCityName = inv.otherCityName||""; pdDraftOtherZone = ""; pdDraftCity = invoiceFullAddress(inv); pdDraftNotes = inv.notes; pdDraftChooseColor = !!inv.chooseColor; pdDraftChannel = inv.channel||""; pdDraftChatName = inv.chatName||"";
   render();
 }
 function cancelEditPending(){
@@ -4723,7 +4727,7 @@ function renderPendingPage(){
       : `<button class="btn gold viewer-safe" onclick="startAssignCourier('${inv.id}')">🚚 تحويل للتوصيل</button>`;
     return `
     <tr style="${inv.status==='shortage'?'background:var(--danger-soft);':''}"><td><span class="invoice-badge">${cityGroupLabel(inv.cityGroup)} #${inv.number}</span>${chatCellHtml(inv)}</td><td>${fmtDate(inv.date)}</td><td>${phonesCellHtml(inv)}</td>
-      <td>${esc(loc.city)}</td><td>${esc(loc.zone)}</td><td>${esc(loc.address)}</td>
+      <td>${esc(loc.city)}</td><td>${esc(loc.address)}</td>
       <td>${fmtNum(qty)}</td><td>${fmt(inv.totalAmount)}${prepaidCellHtml(inv)}</td><td>${statusTag(inv.status)}</td>
       <td><details><summary>عرض (${inv.items.length})</summary><ul>${itemsHtml}</ul></details></td>
       <td style="display:flex;gap:6px;flex-wrap:wrap;">${actionBtn}<button class="btn ghost" onclick="startPrepayment('${inv.id}')">💳 دفعة مقدمة</button><button class="btn ghost viewer-safe" onclick="editPendingInvoice('${inv.id}')">✎ تعديل</button><button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost viewer-safe" onclick="deletePendingInvoice('${inv.id}')">حذف</button></td></tr>`;
@@ -4762,19 +4766,18 @@ function renderPendingPage(){
       ${pdDraftCityGroup==="tripoli" ? `
       <div class="form-row">
         <div class="field"><label>المدينة</label><input type="text" value="طرابلس" disabled style="background:#F0EBDD;color:var(--muted);"></div>
-        <div class="field"><label>المنطقة</label>
+        <div class="field"><label>اختار منطقة (تنزل في أول العنوان)</label>
           <select id="pd_zone" onchange="onPdZoneChange(this.value)">
-            <option value="">بدون منطقة محددة</option>
-            ${state.deliveryZones.map(z=>`<option value="${esc(z.name)}" ${pdDraftZone===z.name?'selected':''}>${esc(z.name)} (${fmtNum(z.price)})</option>`).join("")}
+            <option value="">— اختار منطقة —</option>
+            ${state.deliveryZones.map(z=>`<option value="${esc(z.name)}">${esc(z.name)} (${fmtNum(z.price)})</option>`).join("")}
           </select>
         </div>
         <div class="field"><label>سعر التوصيل</label><input type="number" step="0.01" id="pd_deliveryPrice" value="${esc(pdDraftDeliveryPrice)}" oninput="pdDraftDeliveryPrice=this.value" onchange="pdDraftDeliveryPrice=this.value" placeholder="0"></div>
       </div>` : ""}
       <div class="form-row">
         ${pdDraftCityGroup==="other" ? `
-        <div class="field"><label>المدينة</label><input type="text" id="pd_otherCityName" value="${esc(pdDraftOtherCityName)}" oninput="pdDraftOtherCityName=this.value" onchange="pdDraftOtherCityName=this.value" placeholder="اسم المدينة"></div>
-        <div class="field"><label>المنطقة</label><input type="text" id="pd_otherZone" value="${esc(pdDraftOtherZone)}" oninput="pdDraftOtherZone=this.value" onchange="pdDraftOtherZone=this.value" placeholder="اسم المنطقة/الحي"></div>` : ""}
-        <div class="field"><label>العنوان</label><input type="text" id="pd_city" value="${esc(pdDraftCity)}" oninput="pdDraftCity=this.value" onchange="pdDraftCity=this.value" placeholder="عنوان العميل (اختياري)"></div>
+        <div class="field"><label>المدينة</label><input type="text" id="pd_otherCityName" value="${esc(pdDraftOtherCityName)}" oninput="pdDraftOtherCityName=this.value" onchange="pdDraftOtherCityName=this.value" placeholder="اسم المدينة"></div>` : ""}
+        <div class="field"><label>العنوان</label><input type="text" id="pd_city" value="${esc(pdDraftCity)}" oninput="pdDraftCity=this.value" onchange="pdDraftCity=this.value" placeholder="المنطقة - باقي العنوان (اختياري)"></div>
         <div class="field"><label>ملاحظات</label><input type="text" id="pd_notes" value="${esc(pdDraftNotes)}" oninput="pdDraftNotes=this.value" onchange="pdDraftNotes=this.value" placeholder="اختياري"></div>
         <div class="field" style="grid-column:1/-1;"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="checkbox" id="pd_chooseColor" ${pdDraftChooseColor?"checked":""} onchange="pdDraftChooseColor=this.checked" style="width:auto;margin:0;"> الزبونة طالبة تختار بين أكثر من شاربة (تبان ملاحظة الاختيار باللون في الفاتورة)</label></div>
       </div>
@@ -4806,14 +4809,14 @@ function renderPendingPage(){
     <div class="section">
       <div class="section-title">🏙 الفواتير المعلقة — طرابلس (${pendingList.filter(i=>i.cityGroup==="tripoli").length})</div>
       <div class="table-wrap" style="max-height:420px;">
-        <table><thead><tr><th>الفاتورة</th><th>التاريخ</th><th>الهاتف</th><th>المدينة</th><th>المنطقة</th><th>العنوان</th><th>عدد القطع</th><th>الإجمالي</th><th>الحالة</th><th>الأصناف</th><th></th></tr></thead>
+        <table><thead><tr><th>الفاتورة</th><th>التاريخ</th><th>الهاتف</th><th>المدينة</th><th>العنوان</th><th>عدد القطع</th><th>الإجمالي</th><th>الحالة</th><th>الأصناف</th><th></th></tr></thead>
         <tbody>${pendingRowsTripoli}</tbody></table>
       </div>
     </div>
     <div class="section">
       <div class="section-title">🌍 الفواتير المعلقة — مدن أخرى (${pendingList.filter(i=>i.cityGroup==="other").length})</div>
       <div class="table-wrap" style="max-height:420px;">
-        <table><thead><tr><th>الفاتورة</th><th>التاريخ</th><th>الهاتف</th><th>المدينة</th><th>المنطقة</th><th>العنوان</th><th>عدد القطع</th><th>الإجمالي</th><th>الحالة</th><th>الأصناف</th><th></th></tr></thead>
+        <table><thead><tr><th>الفاتورة</th><th>التاريخ</th><th>الهاتف</th><th>المدينة</th><th>العنوان</th><th>عدد القطع</th><th>الإجمالي</th><th>الحالة</th><th>الأصناف</th><th></th></tr></thead>
         <tbody>${pendingRowsOther}</tbody></table>
       </div>
     </div>
@@ -4860,12 +4863,12 @@ function renderInDeliveryPage(){
         : `<button class="btn gold viewer-safe" onclick="startResolvePending('${inv.id}')">✅ تسوية</button><button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost" onclick="undoAssignCourier('${inv.id}')">↩ إلغاء التحويل</button><button class="btn ghost" onclick="cancelOrder('${inv.id}')" style="color:var(--danger);border-color:var(--danger);">❌ إلغاء الطلبية</button>`));
     return `
     <tr style="${nonReceipt?statusColorStyle('red'):''}"><td><span class="invoice-badge">${cityGroupLabel(inv.cityGroup)} #${inv.number}</span>${chatCellHtml(inv)}</td><td>${fmtDate(inv.date)}</td><td>${phonesCellHtml(inv)}</td>
-      ${nameCell}<td>${esc(loc.city)}</td><td>${esc(loc.zone)}</td><td>${esc(loc.address)}</td>
+      ${nameCell}<td>${esc(loc.city)}</td><td>${esc(loc.address)}</td>
       <td>${fmtNum(qty)}</td><td>${fmt(inv.totalAmount)}${prepaidCellHtml(inv)}</td>
       <td style="display:flex;flex-direction:column;align-items:flex-start;gap:6px;">${returnBadge}<div style="display:flex;gap:6px;flex-wrap:wrap;">${actionButtons}</div></td></tr>`;
   }).join("") || `<tr><td colspan="10" class="empty-row">لا توجد طلبيات في هذا التصنيف</td></tr>`;
 
-  const tableHead = `<tr><th>الفاتورة</th><th>التاريخ</th><th>الهاتف</th><th>المدينة</th><th>المنطقة</th><th>العنوان</th><th>عدد القطع</th><th>الإجمالي</th><th></th></tr>`;
+  const tableHead = `<tr><th>الفاتورة</th><th>التاريخ</th><th>الهاتف</th><th>المدينة</th><th>العنوان</th><th>عدد القطع</th><th>الإجمالي</th><th></th></tr>`;
   const ownerList = inDeliveryList.filter(i=>i.courierType==="owner");
   const repList = inDeliveryList.filter(i=>i.courierType==="rep");
   const companyList = inDeliveryList.filter(i=>i.courierType==="company");
@@ -4918,12 +4921,12 @@ function renderDeliveredPage(){
       <button class="btn ghost" onclick="cancelOrder('${inv.id}')" style="color:var(--danger);border-color:var(--danger);">❌ إلغاء الطلبية</button>`;
     return `
     <tr style="${statusColorStyle(color)}"><td><span class="invoice-badge">${cityGroupLabel(inv.cityGroup)} #${inv.number}</span> ${statusBadge}${chatCellHtml(inv)}</td><td>${fmtDate(inv.date)}</td>
-      ${nameCell}<td>${esc(loc.city)}</td><td>${esc(loc.zone)}</td><td>${esc(loc.address)}</td>
+      ${nameCell}<td>${esc(loc.city)}</td><td>${esc(loc.address)}</td>
       <td>${fmtNum(soldQty)}</td><td>${fmt(cr ? cr.items.reduce((s,it)=>s+(it.price*it.soldQty),0) : 0)}</td><td>${cr ? esc(paymentsSummary(cr.payments)) : "-"}</td><td>${cr ? fmt(cr.deliveryPriceFinal||0) : "-"}</td>
       <td style="display:flex;gap:6px;flex-wrap:wrap;align-items:flex-start;">${actionButtons}</td></tr>`;
   }).join("") || `<tr><td colspan="11" class="empty-row">لا توجد طلبيات في هذا التصنيف</td></tr>`;
 
-  const tableHeadNoName = `<tr><th>الفاتورة</th><th>التاريخ</th><th>المدينة</th><th>المنطقة</th><th>العنوان</th><th>عدد القطع المُباعة</th><th>المبلغ</th><th>طريقة الدفع</th><th>قيمة التوصيل</th><th></th></tr>`;
+  const tableHeadNoName = `<tr><th>الفاتورة</th><th>التاريخ</th><th>المدينة</th><th>العنوان</th><th>عدد القطع المُباعة</th><th>المبلغ</th><th>طريقة الدفع</th><th>قيمة التوصيل</th><th></th></tr>`;
   const repList = deliveredList.filter(i=>i.courierType==="rep");
   const companyList = deliveredList.filter(i=>i.courierType==="company");
 
@@ -4963,11 +4966,19 @@ function onPdCityGroupChange(val){
   if(val!=="other"){ pdDraftOtherCityName = ""; pdDraftOtherZone = ""; }
   render();
 }
+// اختيار منطقة من القائمة: تنزل في أول العنوان وبعدها « - »، وسعر التوصيل يتعبّى. لو فيه منطقة من القائمة في أول العنوان تتبدّل
 function onPdZoneChange(zoneName){
-  pdDraftZone = zoneName;
   const zone = state.deliveryZones.find(z=>z.name===zoneName);
-  pdDraftDeliveryPrice = zone ? zone.price : "";
+  if(!zone) return;
+  const addrEl = document.getElementById("pd_city");
+  let addr = String(addrEl ? addrEl.value : (pdDraftCity||""));
+  const prev = state.deliveryZones.map(z=>z.name).filter(Boolean).sort((a,b)=>b.length-a.length).find(n=>addr.indexOf(n)===0);
+  if(prev){ addr = addr.slice(prev.length).replace(/^\s*-\s*/, ""); }
+  pdDraftCity = zone.name + " - " + addr.trim();
+  pdDraftDeliveryPrice = zone.price;
+  pdDraftZone = "";
   render();
+  setTimeout(()=>{ const el = document.getElementById("pd_city"); if(el){ try{ el.focus(); el.setSelectionRange(el.value.length, el.value.length); }catch(e){} } }, 0);
 }
 
 /* ==================== MONTHLY PROFITS ==================== */
@@ -5842,8 +5853,8 @@ async function autoRepublishIfNeeded(catIds){
 function buildCourierInvoicesData(){
   const invoices = state.pendingInvoices.filter(i=>i.deliveryStage==="in_delivery" || i.deliveryStage==="delivered").map(inv=>({
     id: inv.id, number: inv.number, cityGroup: inv.cityGroup,
-    date: inv.date, phone1: inv.phone1, phone2: inv.phone2, city: inv.city, otherCityName: inv.otherCityName, otherZone: inv.otherZone, notes: inv.notes,
-    zone: inv.zone, deliveryPrice: inv.deliveryPrice,
+    date: inv.date, phone1: inv.phone1, phone2: inv.phone2, city: invoiceFullAddress(inv), otherCityName: inv.otherCityName, otherZone: "", notes: inv.notes,
+    zone: "", deliveryPrice: inv.deliveryPrice,
     lastCourierActionId: inv.lastCourierActionId || "", // آخر حركة من المندوب استلمتها المنظومة: البوابة توقف تعرض نسختها لما تشوفها
     courierType: inv.courierType, courierName: inv.courierName,
     deliveryStage: inv.deliveryStage,
@@ -6158,11 +6169,15 @@ function confirmStoreOrder(orderId){
   pdDraftPhone1 = od.phone1||""; pdDraftPhone2 = od.phone2||"";
   // منطقة طرابلس: نطابق ما كتبته الزبونة مع مناطق التوصيل المسجّلة فيُعبّأ سعر التوصيل تلقائياً، وإلا نكتبها في الملاحظات ليختارها بهاء
   const norm = t=>(t||"").replace(/[أإآ]/g,"ا").replace(/ة/g,"ه").replace(/ى/g,"ي").replace(/^ال/,"").replace(/\s+/g," ").trim();
-  const zoneMatch = cityGroup==="tripoli" && od.zone ? state.deliveryZones.find(z=>norm(z.name)===norm(od.zone)) : null;
-  pdDraftZone = zoneMatch ? zoneMatch.name : ""; pdDraftDeliveryPrice = zoneMatch ? zoneMatch.price : "";
-  pdDraftOtherCityName = cityGroup==="other" ? (od.otherCityName||"") : ""; pdDraftOtherZone = cityGroup==="other" ? (od.otherZone||"") : "";
-  pdDraftCity = od.city||""; pdDraftChannel = "store"; pdDraftChatName = "";
-  pdDraftNotes = "طلب من المتجر الإلكتروني" + (cityGroup==="tripoli" && od.zone && !zoneMatch ? " — المنطقة كما كتبتها الزبونة: " + od.zone : "") + (od.notes ? " — " + od.notes : "");
+  // الطلبات القديمة فيها منطقة بروحها؛ الجديدة المنطقة جوّا العنوان: نلوجوا على منطقة مسجّلة في أول العنوان باش يتعبّى سعر التوصيل
+  const fullAddr = invoiceFullAddress({cityGroup, zone: od.zone, otherZone: od.otherZone, city: od.city});
+  const zoneMatch = cityGroup!=="tripoli" ? null
+    : (od.zone ? state.deliveryZones.find(z=>norm(z.name)===norm(od.zone))
+       : state.deliveryZones.slice().sort((a,b)=>(b.name||"").length-(a.name||"").length).find(z=>z.name && norm(fullAddr).indexOf(norm(z.name))===0));
+  pdDraftZone = ""; pdDraftDeliveryPrice = zoneMatch ? zoneMatch.price : "";
+  pdDraftOtherCityName = cityGroup==="other" ? (od.otherCityName||"") : ""; pdDraftOtherZone = "";
+  pdDraftCity = fullAddr; pdDraftChannel = "store"; pdDraftChatName = "";
+  pdDraftNotes = "طلب من المتجر الإلكتروني" + (od.notes ? " — " + od.notes : "");
   currentView = "pending"; clearPendingFormState(); closeSidebar(); render();
   try{ window.scrollTo(0,0); }catch(e){}
 }
@@ -6664,7 +6679,7 @@ function saveCustomerNote(){
 function customerCardHtml(){
   const g = customerGroup; if(!g || !g.card) return "";
   const c = g.card, loc = c.lastInv ? invoiceLocationLabels(c.lastInv) : null;
-  const addr = loc ? [loc.city, loc.zone, loc.address].filter(x=>x && x!=="-").join(" - ") : "";
+  const addr = loc ? [loc.city, loc.address].filter(x=>x && x!=="-").join(" - ") : "";
   const ch = CHAT_CHANNELS[c.channel];
   return `<div class="section" style="background:#FBF7F1;margin-top:12px;padding:12px;">
     ${c.vip?`<span class="tag gold">⭐ زبونة مميزة</span> `:""}${c.names.length?`${ch?ch.icon+" ":""}${c.names.map((n,j)=>`<b>${esc(n)}</b>${customerNameCopyBtn(-1,j)}`).join("، ")}`:""}
@@ -6795,7 +6810,7 @@ function exportToExcel(){
     state.pendingInvoices.forEach(inv=> inv.items.forEach(it=> pendRows.push({
       "رقم الفاتورة": inv.number, "تصنيف الفاتورة": cityGroupLabel(inv.cityGroup), الحالة: ({pending:'معلقة', shortage:'نواقص', resolved:'مؤكدة (بيع)', returned:'مرتجعة بالكامل', cancelled:'طلبية ملغية'})[inv.status] || inv.status,
       التاريخ: inv.date, المنتج: itemFamilyOf(it), التصنيف: itemSubOf(it), الصنف: it.catName, اللون: it.color||"", السعر: it.price, "العدد الأصلي": it.qty, "المُباع فعلياً": it.soldQty===null||it.soldQty===undefined?"":it.soldQty,
-      "الهاتف 1": inv.phone1||"", "الهاتف 2": inv.phone2||"", العنوان: inv.city||"", المنطقة: inv.zone||"", "سعر التوصيل": inv.deliveryPrice||0, ملاحظة: inv.returnedNote||""
+      "الهاتف 1": inv.phone1||"", "الهاتف 2": inv.phone2||"", العنوان: invoiceFullAddress(inv), "سعر التوصيل": inv.deliveryPrice||0, ملاحظة: inv.returnedNote||""
     })));
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(pendRows.length?pendRows:[{ملاحظة:"لا توجد فواتير مبدئية بعد"}]), "فواتير مبدئية");
 
