@@ -1927,7 +1927,8 @@ function stickerWrapLines(ctx, text, maxW, maxLines){
   }
   return lines;
 }
-function drawInvoiceSticker(inv){
+function drawInvoiceSticker(inv){ return drawInvoiceStickerCanvas(inv).toDataURL("image/png"); }
+function drawInvoiceStickerCanvas(inv){
   const c = document.createElement("canvas");
   c.width = STICKER_W; c.height = STICKER_H;
   const ctx = c.getContext("2d");
@@ -1955,7 +1956,7 @@ function drawInvoiceSticker(inv){
   const img = ctx.getImageData(0,0,STICKER_W,STICKER_H), d = img.data;
   for(let i=0;i<d.length;i+=4){ const v = (d[i]*0.3 + d[i+1]*0.59 + d[i+2]*0.11) < 150 ? 0 : 255; d[i]=d[i+1]=d[i+2]=v; d[i+3]=255; }
   ctx.putImageData(img,0,0);
-  return c.toDataURL("image/png");
+  return c;
 }
 let _stickerShare = null;
 async function openStickerForInvoice(id){
@@ -1963,8 +1964,9 @@ async function openStickerForInvoice(id){
   if(!inv){ showToast("ما لقيتش الفاتورة"); return; }
   const logo = stickerLogoImage();
   if(!logo.complete){ await new Promise(res=>{ logo.onload = res; logo.onerror = res; setTimeout(res, 3000); }); }
-  const dataUrl = drawInvoiceSticker(inv);
-  _stickerShare = { dataUrl, name: `sticker-${inv.number}.png` };
+  const canvas = drawInvoiceStickerCanvas(inv);
+  const dataUrl = canvas.toDataURL("image/png");
+  _stickerShare = { dataUrl, name: `sticker-${inv.number}.png`, canvas };
   const old = document.getElementById("stickerModal"); if(old) old.remove();
   const m = document.createElement("div");
   m.id = "stickerModal";
@@ -1972,11 +1974,14 @@ async function openStickerForInvoice(id){
   m.innerHTML = `<div style="background:#fff;border-radius:12px;padding:16px;max-width:420px;width:100%;text-align:center;">
     <div style="font-weight:700;margin-bottom:10px;">🏷 ستيكر الفاتورة #${esc(String(inv.number))}</div>
     <img src="${dataUrl}" alt="ستيكر" style="width:100%;border:1px solid #ccc;border-radius:6px;background:#fff;">
-    <div style="font-size:12px;color:#666;margin:8px 0;">اضغط «مشاركة» واختار OpenLabel، ولا «حفظ الصورة» وافتحها من OpenLabel</div>
-    <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
-      <button class="btn" onclick="shareStickerImage()">📤 مشاركة / حفظ</button>
-      <button class="btn ghost" onclick="document.getElementById('stickerModal').remove()">إغلاق</button>
-    </div></div>`;
+    <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:10px;">
+      <button class="btn viewer-safe" onclick="printStickerDirect()">🖨 طباعة مباشرة</button>
+      <button class="btn ghost viewer-safe" onclick="saveStickerImage()">💾 حفظ</button>
+      <button class="btn ghost viewer-safe" onclick="document.getElementById('stickerModal').remove()">إغلاق</button>
+    </div>
+    <div id="stickerPrintMsg" style="font-size:12px;color:#666;margin-top:8px;line-height:1.7;"></div>
+    <label style="display:flex;gap:6px;align-items:center;justify-content:center;font-size:11px;color:#999;margin-top:6px;cursor:pointer;"><input type="checkbox" class="viewer-safe" style="width:auto;margin:0;" ${stickerInvertSetting()?"checked":""} onchange="setStickerInvert(this.checked)"> الطباعة طلعت مقلوبة الألوان (الأبيض أسود)؟ علّم هنا</label>
+    </div>`;
   m.addEventListener("click", e=>{ if(e.target===m) m.remove(); });
   document.body.appendChild(m);
 }
@@ -1985,6 +1990,89 @@ function stickerDataUrlToFile(dataUrl, name){
   const arr = new Uint8Array(bin.length);
   for(let i=0;i<bin.length;i++) arr[i] = bin.charCodeAt(i);
   return new File([arr], name, {type:"image/png"});
+}
+// 💾 حفظ: ينزّل الصورة (في الآيفون تمشي للملفات). للصور: ضغطة طويلة على الصورة ← «حفظ في الصور»
+function saveStickerImage(){
+  if(!_stickerShare) return;
+  const a = document.createElement("a");
+  a.href = _stickerShare.dataUrl; a.download = _stickerShare.name;
+  document.body.appendChild(a); a.click(); a.remove();
+  const msg = document.getElementById("stickerPrintMsg");
+  if(msg) msg.textContent = "تنزّلت الصورة. لو تبيها في الصور: اضغط ضغطة طويلة على الصورة فوق واختار «حفظ في الصور».";
+}
+/* 🖨 طباعة مباشرة بالبلوتوث (Web Bluetooth) بأوامر TSPL — الطابعة PT-260 تفهم TSPL.
+   Safari في الآيفون ما يدعمش البلوتوث، فالطباعة المباشرة تخدم من متصفح Bluefy (ولا Chrome في أندرويد/كمبيوتر) */
+let _stickerPrinter = null; // {device, characteristic}
+const STICKER_PRINTER_SERVICES = [0xff00, 0xffe0, 0x18f0, 0xae30, 0xae00, 0xfee7, 0xff10, 0xfff0,
+  "49535343-fe7d-4ae5-8fa9-9fafd205e455", "e7810a71-73ae-499d-8c15-faa9aef0c3f2", "000018f0-0000-1000-8000-00805f9b34fb"];
+function stickerInvertSetting(){ try{ return localStorage.getItem("bh_sticker_invert")==="1"; }catch(e){ return false; } }
+function setStickerInvert(v){ try{ localStorage.setItem("bh_sticker_invert", v?"1":"0"); }catch(e){} }
+function stickerTsplBytes(canvas){
+  // 304×200 نقطة = 38×25 مم على 203 نقطة/إنش
+  const W = 304, H = 200, wb = W/8;
+  const c = document.createElement("canvas"); c.width = W; c.height = H;
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = "#fff"; ctx.fillRect(0,0,W,H);
+  ctx.drawImage(canvas, 0, 0, W, H);
+  const d = ctx.getImageData(0,0,W,H).data;
+  const inv = stickerInvertSetting();
+  const bmp = new Uint8Array(wb*H);
+  for(let y=0;y<H;y++) for(let x=0;x<W;x++){
+    const i = (y*W+x)*4;
+    const black = (d[i]*0.3 + d[i+1]*0.59 + d[i+2]*0.11) < 140;
+    // في TSPL البت 1 = أبيض والبت 0 = أسود (لو الطابعة عكسها، علامة «مقلوبة» تعكس)
+    const bit = (black !== inv) ? 0 : 1;
+    if(bit) bmp[y*wb + (x>>3)] |= (0x80 >> (x & 7));
+  }
+  const enc = new TextEncoder();
+  const head = enc.encode(`SIZE 38 mm,25 mm\r\nGAP 2 mm,0 mm\r\nDIRECTION 1\r\nCLS\r\nBITMAP 0,0,${wb},${H},0,`);
+  const tail = enc.encode(`\r\nPRINT 1,1\r\n`);
+  const out = new Uint8Array(head.length + bmp.length + tail.length);
+  out.set(head,0); out.set(bmp,head.length); out.set(tail,head.length+bmp.length);
+  return out;
+}
+async function stickerFindWritable(server){
+  const services = await server.getPrimaryServices();
+  for(const sv of services){
+    let chars = [];
+    try{ chars = await sv.getCharacteristics(); }catch(e){ continue; }
+    const ch = chars.find(c=>c.properties.writeWithoutResponse) || chars.find(c=>c.properties.write);
+    if(ch) return ch;
+  }
+  return null;
+}
+async function printStickerDirect(){
+  const msg = document.getElementById("stickerPrintMsg");
+  const say = t=>{ if(msg) msg.textContent = t; };
+  if(!_stickerShare || !_stickerShare.canvas) return;
+  if(!navigator.bluetooth){
+    say("Safari في الآيفون ما يدعمش الطباعة بالبلوتوث. للطباعة المباشرة افتح المنظومة من متصفح Bluefy (من App Store)، ولا اضغط «💾 حفظ» واطبعها من OpenLabel.");
+    return;
+  }
+  try{
+    if(!_stickerPrinter || !_stickerPrinter.device.gatt.connected){
+      say("اختار الطابعة من القائمة…");
+      const device = (_stickerPrinter && _stickerPrinter.device) || await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: STICKER_PRINTER_SERVICES });
+      say("قاعد نتصل بالطابعة…");
+      const server = await device.gatt.connect();
+      const ch = await stickerFindWritable(server);
+      if(!ch){ say("اتصلت بالجهاز لكن ما لقيتش فيه مكان نبعت له الطباعة. متأكد إنها الطابعة؟"); return; }
+      _stickerPrinter = { device, characteristic: ch };
+    }
+    const data = stickerTsplBytes(_stickerShare.canvas);
+    say("قاعد نطبع…");
+    const ch = _stickerPrinter.characteristic, step = 100;
+    for(let i=0;i<data.length;i+=step){
+      const part = data.slice(i, i+step);
+      if(ch.properties.writeWithoutResponse && ch.writeValueWithoutResponse){ await ch.writeValueWithoutResponse(part); await new Promise(r=>setTimeout(r, 20)); }
+      else await ch.writeValue(part);
+    }
+    say("✅ تبعتت للطابعة. لو طلعت الألوان مقلوبة، علّم المربع تحت وعاود.");
+  }catch(e){
+    if(e && e.name==="NotFoundError"){ say("ما اخترتش طابعة."); return; }
+    _stickerPrinter = null;
+    say("ما قدرتش نطبع: " + (e && e.message ? e.message : e) + ". تأكد إن الطابعة شاعلة والبلوتوث مفتوح، وعاود.");
+  }
 }
 function shareStickerImage(){
   if(!_stickerShare) return;
