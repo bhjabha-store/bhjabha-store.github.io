@@ -1900,6 +1900,107 @@ function salesRecordMetaLines(rec){
   if(notes && String(notes).trim()) lines.push(`ملاحظة: ${esc(String(notes).trim())}`);
   return lines;
 }
+/* ==================== ستيكر الطابعة الحرارية (38×25 مم، أبيض وأسود) ====================
+   صورة 608×400 (ضعف 304×200 = 38×25 مم على 203 نقطة/إنش). تتبعت لتطبيق OpenLabel من قائمة المشاركة في الآيفون */
+const STICKER_W = 608, STICKER_H = 400;
+const STICKER_FONT = 'Tahoma, "Geeza Pro", "SF Arabic", "Noto Sans Arabic", Arial, sans-serif';
+let _stickerLogo = null;
+function stickerLogoImage(){
+  if(!_stickerLogo){ _stickerLogo = new Image(); _stickerLogo.src = "sticker-logo.png"; }
+  return _stickerLogo;
+}
+function stickerWrapLines(ctx, text, maxW, maxLines){
+  const words = String(text||"").split(/\s+/).filter(Boolean);
+  const lines = []; let cur = "";
+  for(const w of words){
+    const t = cur ? cur + " " + w : w;
+    if(ctx.measureText(t).width <= maxW || !cur){ cur = t; }
+    else { lines.push(cur); cur = w; }
+  }
+  if(cur) lines.push(cur);
+  if(lines.length > maxLines){
+    const kept = lines.slice(0, maxLines);
+    let last = kept[maxLines-1] + " " + lines.slice(maxLines).join(" ");
+    while(last.length>1 && ctx.measureText(last+"…").width > maxW) last = last.slice(0,-1);
+    kept[maxLines-1] = last.trim() + "…";
+    return kept;
+  }
+  return lines;
+}
+function drawInvoiceSticker(inv){
+  const c = document.createElement("canvas");
+  c.width = STICKER_W; c.height = STICKER_H;
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = "#fff"; ctx.fillRect(0,0,STICKER_W,STICKER_H);
+  ctx.fillStyle = "#000"; ctx.strokeStyle = "#000";
+  const pad = 20, right = STICKER_W - pad;
+  const logo = stickerLogoImage();
+  if(logo.complete && logo.naturalWidth) ctx.drawImage(logo, pad, 12, 124, 124);
+  ctx.direction = "rtl"; ctx.textAlign = "right"; ctx.textBaseline = "alphabetic";
+  ctx.font = `bold 66px ${STICKER_FONT}`;
+  ctx.fillText("متجر", right - 40, 100);
+  ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(pad, 148); ctx.lineTo(right, 148); ctx.stroke();
+  ctx.font = `bold 46px ${STICKER_FONT}`;
+  ctx.fillText(String(inv.phone1||"").trim() || "-", right, 206);
+  const loc = invoiceLocationLabels(inv);
+  const addr = [loc.city, loc.address].filter(x=>x && x!=="-").join(" - ") || "-";
+  let size = 38, lines;
+  do{ ctx.font = `${size}px ${STICKER_FONT}`; lines = stickerWrapLines(ctx, addr, right - pad, 2); size -= 2; }
+  while(size>=28 && lines.some(l=>ctx.measureText(l).width > right - pad));
+  lines.forEach((l,i)=> ctx.fillText(l, right, 262 + i*50));
+  ctx.font = `bold 32px ${STICKER_FONT}`;
+  ctx.textAlign = "left";
+  ctx.fillText(`فاتورة رقم ${inv.number}`, pad, 384);
+  // أبيض وأسود صافي للطابعة الحرارية
+  const img = ctx.getImageData(0,0,STICKER_W,STICKER_H), d = img.data;
+  for(let i=0;i<d.length;i+=4){ const v = (d[i]*0.3 + d[i+1]*0.59 + d[i+2]*0.11) < 150 ? 0 : 255; d[i]=d[i+1]=d[i+2]=v; d[i+3]=255; }
+  ctx.putImageData(img,0,0);
+  return c.toDataURL("image/png");
+}
+let _stickerShare = null;
+async function openStickerForInvoice(id){
+  const inv = state.pendingInvoices.find(i=>i.id===id);
+  if(!inv){ showToast("ما لقيتش الفاتورة"); return; }
+  const logo = stickerLogoImage();
+  if(!logo.complete){ await new Promise(res=>{ logo.onload = res; logo.onerror = res; setTimeout(res, 3000); }); }
+  const dataUrl = drawInvoiceSticker(inv);
+  _stickerShare = { dataUrl, name: `sticker-${inv.number}.png` };
+  const old = document.getElementById("stickerModal"); if(old) old.remove();
+  const m = document.createElement("div");
+  m.id = "stickerModal";
+  m.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px;";
+  m.innerHTML = `<div style="background:#fff;border-radius:12px;padding:16px;max-width:420px;width:100%;text-align:center;">
+    <div style="font-weight:700;margin-bottom:10px;">🏷 ستيكر الفاتورة #${esc(String(inv.number))}</div>
+    <img src="${dataUrl}" alt="ستيكر" style="width:100%;border:1px solid #ccc;border-radius:6px;background:#fff;">
+    <div style="font-size:12px;color:#666;margin:8px 0;">اضغط «مشاركة» واختار OpenLabel، ولا «حفظ الصورة» وافتحها من OpenLabel</div>
+    <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
+      <button class="btn" onclick="shareStickerImage()">📤 مشاركة / حفظ</button>
+      <button class="btn ghost" onclick="document.getElementById('stickerModal').remove()">إغلاق</button>
+    </div></div>`;
+  m.addEventListener("click", e=>{ if(e.target===m) m.remove(); });
+  document.body.appendChild(m);
+}
+function stickerDataUrlToFile(dataUrl, name){
+  const bin = atob(dataUrl.split(",")[1]);
+  const arr = new Uint8Array(bin.length);
+  for(let i=0;i<bin.length;i++) arr[i] = bin.charCodeAt(i);
+  return new File([arr], name, {type:"image/png"});
+}
+function shareStickerImage(){
+  if(!_stickerShare) return;
+  // المشاركة لازم تصير وقت الضغطة نفسها (Safari)، فالملف يتجهز من غير انتظار
+  try{
+    const file = stickerDataUrlToFile(_stickerShare.dataUrl, _stickerShare.name);
+    if(navigator.canShare && navigator.canShare({files:[file]})){
+      navigator.share({files:[file]}).catch(()=>{});
+      return;
+    }
+  }catch(e){}
+  const a = document.createElement("a");
+  a.href = _stickerShare.dataUrl; a.download = _stickerShare.name;
+  document.body.appendChild(a); a.click(); a.remove();
+  showToast("لو ما تنزّلتش: اضغط مطوّل على الصورة واختار «حفظ الصورة»");
+}
 function printSalesRecord(number, cityGroup){
   const rec = allSalesRecordsForDisplay().find(r=>r.number===number && r.cityGroup===cityGroup);
   if(!rec) return;
@@ -3856,7 +3957,7 @@ function renderSalesPage(){
         <td>${fmtNum(qty)}</td><td>${fmt(r.totalAmount)}</td><td>${esc(paymentsSummary(r.payments))}${r.cardFeeApplied?` <span class="tag">عمولة ${fmtNum(r.cardFeeAmount)}</span>`:""}${r.isCancelled && r.prepaidLeft>0.009?` <span class="tag">💳 عربون باقي في الحساب ${fmtNum(r.prepaidLeft)}</span>`:""}</td>
         <td>${statusCell}</td>
         <td><details><summary>عرض (${r.items.length})</summary><ul>${r.items.map(it=>`<li>${esc(itemFullLabel(it))}${it.color?" — "+esc(it.color):""}: ${fmtNum(it.qty)} × ${fmtNum(it.price)} = ${fmtNum(it.total)}</li>`).join("")}</ul></details></td>
-        <td style="display:flex;gap:6px;flex-wrap:wrap;">${editButtons}${cancelButton}${refundButton}<button class="btn ghost viewer-safe" onclick="printSalesRecord(${r.number}, '${r.cityGroup}')">🖨 طباعة</button></td></tr>`;
+        <td style="display:flex;gap:6px;flex-wrap:wrap;">${editButtons}${cancelButton}${refundButton}<button class="btn ghost viewer-safe" onclick="printSalesRecord(${r.number}, '${r.cityGroup}')">🖨 طباعة</button>${r.source==="فاتورة مبدئية" ? `<button class="btn ghost viewer-safe" onclick="openStickerForInvoice('${r.id}')">🏷 طباعة ستيكر</button>` : ""}</td></tr>`;
     }).join("") || `<tr><td colspan="11" class="empty-row">لا توجد فواتير في هذا التصنيف بعد</td></tr>`;
     return `<div class="table-wrap" style="max-height:500px;">
       <table><thead><tr><th>الفاتورة</th><th>التاريخ</th><th>الهاتف</th><th>المدينة</th><th>العنوان</th><th>عدد القطع</th><th>الإجمالي</th><th>طريقة الدفع</th><th>الحالة</th><th>الأصناف</th><th></th></tr></thead>
@@ -4730,7 +4831,7 @@ function renderPendingPage(){
       <td>${esc(loc.city)}</td><td>${esc(loc.address)}</td>
       <td>${fmtNum(qty)}</td><td>${fmt(inv.totalAmount)}${prepaidCellHtml(inv)}</td><td>${statusTag(inv.status)}</td>
       <td><details><summary>عرض (${inv.items.length})</summary><ul>${itemsHtml}</ul></details></td>
-      <td style="display:flex;gap:6px;flex-wrap:wrap;">${actionBtn}<button class="btn ghost" onclick="startPrepayment('${inv.id}')">💳 دفعة مقدمة</button><button class="btn ghost viewer-safe" onclick="editPendingInvoice('${inv.id}')">✎ تعديل</button><button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost viewer-safe" onclick="deletePendingInvoice('${inv.id}')">حذف</button></td></tr>`;
+      <td style="display:flex;gap:6px;flex-wrap:wrap;">${actionBtn}<button class="btn ghost" onclick="startPrepayment('${inv.id}')">💳 دفعة مقدمة</button><button class="btn ghost viewer-safe" onclick="editPendingInvoice('${inv.id}')">✎ تعديل</button><button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost viewer-safe" onclick="openStickerForInvoice('${inv.id}')">🏷 طباعة ستيكر</button><button class="btn ghost viewer-safe" onclick="deletePendingInvoice('${inv.id}')">حذف</button></td></tr>`;
   }).join("") || `<tr><td colspan="10" class="empty-row">لا توجد فواتير معلقة في هذا التصنيف</td></tr>`;
   const pendingRowsTripoli = buildPendingRows(pendingList.filter(i=>i.cityGroup==="tripoli"));
   const pendingRowsOther = buildPendingRows(pendingList.filter(i=>i.cityGroup==="other"));
@@ -4857,10 +4958,10 @@ function renderInDeliveryPage(){
     const returnBadge = nonReceipt ? `<div style="color:var(--danger);font-weight:800;font-size:11.5px;margin-bottom:4px;">🔴 عدم استلام الزبون — ${esc(inv.nonReceiptReason)}</div>` : "";
     const prepayBtn = `<button class="btn ghost" onclick="startPrepayment('${inv.id}')">💳 دفعة مقدمة</button>`;
     const actionButtons = prepayBtn + (nonReceipt
-      ? `<button class="btn gold viewer-safe" onclick="revertNonReceipt('${inv.id}')">↩ عودة إلى قيد التسليم</button><button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost" onclick="cancelOrder('${inv.id}')" style="color:var(--danger);border-color:var(--danger);">❌ إلغاء الطلبية</button>`
+      ? `<button class="btn gold viewer-safe" onclick="revertNonReceipt('${inv.id}')">↩ عودة إلى قيد التسليم</button><button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost viewer-safe" onclick="openStickerForInvoice('${inv.id}')">🏷 طباعة ستيكر</button><button class="btn ghost" onclick="cancelOrder('${inv.id}')" style="color:var(--danger);border-color:var(--danger);">❌ إلغاء الطلبية</button>`
       : (inv.courierType==="rep"
-        ? `<button class="btn gold viewer-safe" onclick="startCourierManualSettle('${inv.id}')">📝 تسجيل التسليم يدوياً</button><button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost" onclick="undoAssignCourier('${inv.id}')">↩ إلغاء التحويل</button><button class="btn ghost" onclick="cancelOrder('${inv.id}')" style="color:var(--danger);border-color:var(--danger);">❌ إلغاء الطلبية</button>`
-        : `<button class="btn gold viewer-safe" onclick="startResolvePending('${inv.id}')">✅ تسوية</button><button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost" onclick="undoAssignCourier('${inv.id}')">↩ إلغاء التحويل</button><button class="btn ghost" onclick="cancelOrder('${inv.id}')" style="color:var(--danger);border-color:var(--danger);">❌ إلغاء الطلبية</button>`));
+        ? `<button class="btn gold viewer-safe" onclick="startCourierManualSettle('${inv.id}')">📝 تسجيل التسليم يدوياً</button><button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost viewer-safe" onclick="openStickerForInvoice('${inv.id}')">🏷 طباعة ستيكر</button><button class="btn ghost" onclick="undoAssignCourier('${inv.id}')">↩ إلغاء التحويل</button><button class="btn ghost" onclick="cancelOrder('${inv.id}')" style="color:var(--danger);border-color:var(--danger);">❌ إلغاء الطلبية</button>`
+        : `<button class="btn gold viewer-safe" onclick="startResolvePending('${inv.id}')">✅ تسوية</button><button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost viewer-safe" onclick="openStickerForInvoice('${inv.id}')">🏷 طباعة ستيكر</button><button class="btn ghost" onclick="undoAssignCourier('${inv.id}')">↩ إلغاء التحويل</button><button class="btn ghost" onclick="cancelOrder('${inv.id}')" style="color:var(--danger);border-color:var(--danger);">❌ إلغاء الطلبية</button>`));
     return `
     <tr style="${nonReceipt?statusColorStyle('red'):''}"><td><span class="invoice-badge">${cityGroupLabel(inv.cityGroup)} #${inv.number}</span>${chatCellHtml(inv)}</td><td>${fmtDate(inv.date)}</td><td>${phonesCellHtml(inv)}</td>
       ${nameCell}<td>${esc(loc.city)}</td><td>${esc(loc.address)}</td>
@@ -4917,7 +5018,7 @@ function renderDeliveredPage(){
         <button class="btn gold viewer-safe" onclick="startResolvePending('${inv.id}')">✏️ تعديل التسوية</button>
         <button class="btn ghost" onclick="deleteFromDelivered('${inv.id}')">↩ إلغاء التسوية</button>
       </div>
-      <button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button>
+      <button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost viewer-safe" onclick="openStickerForInvoice('${inv.id}')">🏷 طباعة ستيكر</button>
       <button class="btn ghost" onclick="cancelOrder('${inv.id}')" style="color:var(--danger);border-color:var(--danger);">❌ إلغاء الطلبية</button>`;
     return `
     <tr style="${statusColorStyle(color)}"><td><span class="invoice-badge">${cityGroupLabel(inv.cityGroup)} #${inv.number}</span> ${statusBadge}${chatCellHtml(inv)}</td><td>${fmtDate(inv.date)}</td>
