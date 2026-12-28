@@ -1979,9 +1979,10 @@ function drawInvoiceStickerCanvas(inv){
   // تحت: «فاتورة رقم» والرقم كبير
   const label = "فاتورة رقم";
   const num = String(inv.number);
-  const ls = 36, labelW = wOf(label + " ", ls);
+  // شركات التوصيل: رقم الفاتورة صغير، وكود الشحنة هو الكبير. طرابلس: رقم الفاتورة كبير
   const isCompany = inv.cityGroup==="other";
-  let ns = isCompany ? 72 : 92; while(ns>40 && wOf(num, ns) > width - labelW) ns -= 2;
+  const ls = isCompany ? 30 : 36, labelW = wOf(label + " ", ls);
+  let ns = isCompany ? 40 : 92; while(ns>40 && wOf(num, ns) > width - labelW) ns -= 2;
 
   // النص في النص: كود الشحنة (شركات التوصيل)، المدينة والمنطقة، وباقي العنوان — بأكبر حجم يعبّي المساحة
   const code = inv.cityGroup==="other" ? (String(inv.shipCode||"").trim() || String(inv.phone1||"").trim()) : "";
@@ -1994,7 +1995,7 @@ function drawInvoiceStickerCanvas(inv){
   const rest = (rest0 && rest0!=="-" && rest0!==head) ? rest0 : "";
   const plan = (f, numSize)=>{
     const rows = [];
-    if(code){ let z = Math.round(66*f); while(z>26 && wOf(code, z) > width) z -= 2; rows.push({t:code, z}); }
+    if(code){ let z = Math.round(84*f); while(z>26 && wOf(code, z) > width) z -= 2; rows.push({t:code, z}); }
     let hz = Math.round((code?44:52)*f); while(hz>22 && wOf(head, hz) > width) hz -= 2; rows.push({t:head, z:hz});
     if(rest){
       const rz = Math.round((code?36:44)*f);
@@ -2011,7 +2012,7 @@ function drawInvoiceStickerCanvas(inv){
   let f = 1.0, p = plan(f);
   while(f > 0.55 && p.h > avail){ f -= 0.05; p = plan(f); }
   // لو فيه مساحة فاضية زايدة، نكبّروا النص شوية
-  while(f < 1.4){ const q = plan(f + 0.05); if(q.h > avail) break; f += 0.05; p = q; }
+  while(f < 1.6){ const q = plan(f + 0.05); if(q.h > avail) break; f += 0.05; p = q; }
   let y = lineY + 6 + Math.max(0, (avail - p.h)/2);
   p.rows.forEach(r=>{ y += Math.round(r.z*1.18); ctx.font = F(r.z); heavy(r.t, right, y - Math.round(r.z*0.22)); });
 
