@@ -1987,6 +1987,7 @@ async function openStickerForInvoice(id){
     </div>
     <div id="stickerPrintMsg" style="font-size:12px;color:#666;margin-top:8px;line-height:1.7;"></div>
     <label style="display:flex;gap:6px;align-items:center;justify-content:center;font-size:11px;color:#999;margin-top:6px;cursor:pointer;"><input type="checkbox" class="viewer-safe" style="width:auto;margin:0;" ${stickerInvertSetting()?"checked":""} onchange="setStickerInvert(this.checked)"> الطباعة طلعت مقلوبة الألوان (الأبيض أسود)؟ علّم هنا</label>
+    ${stickerPrinterExtrasHtml()}
     </div>`;
   m.addEventListener("click", e=>{ if(e.target===m) m.remove(); });
   document.body.appendChild(m);
@@ -2010,7 +2011,38 @@ function saveStickerImage(){
    Safari في الآيفون ما يدعمش البلوتوث، فالطباعة المباشرة تخدم من متصفح Bluefy (ولا Chrome في أندرويد/كمبيوتر) */
 let _stickerPrinter = null; // {device, characteristic}
 const STICKER_PRINTER_SERVICES = [0xff00, 0xffe0, 0x18f0, 0xae30, 0xae00, 0xfee7, 0xff10, 0xfff0,
+  0xffe5, 0xfee9, 0xff80, 0xffb0, 0xae3a,
   "49535343-fe7d-4ae5-8fa9-9fafd205e455", "e7810a71-73ae-499d-8c15-faa9aef0c3f2", "000018f0-0000-1000-8000-00805f9b34fb"];
+// أسماء الطابعات المعروفة، للبحث بالطريقة الثانية (لو القائمة العادية ما طلعتش)
+const STICKER_PRINTER_NAME_PREFIXES = ["CC", "cc", "Printer", "PRINTER", "PT", "MPT", "MTP", "BlueTooth", "Bluetooth", "BT", "Qsprinter", "XP", "HPRT", "GP", "TSC", "POS", "Inner", "MHT", "P58", "P80", "XPrinter", "Label"];
+// لغة الطابعة: TSC (أوامر الستيكر TSPL) ولا ESC (أوامر الوصل ESC/POS)
+function stickerLangSetting(){ try{ return localStorage.getItem("bh_sticker_lang")==="esc" ? "esc" : "tsc"; }catch(e){ return "tsc"; } }
+function setStickerLang(v){ try{ localStorage.setItem("bh_sticker_lang", v==="esc"?"esc":"tsc"); }catch(e){} }
+function stickerPrinterExtrasHtml(){
+  const lang = stickerLangSetting();
+  return `<div style="display:flex;gap:6px;align-items:center;justify-content:center;flex-wrap:wrap;font-size:11px;color:#999;margin-top:6px;">
+      <span>لغة الطابعة:</span>
+      <select class="viewer-safe" style="width:auto;font-size:11px;padding:2px 4px;" onchange="setStickerLang(this.value)">
+        <option value="tsc" ${lang==="tsc"?"selected":""}>TSC (ستيكر)</option>
+        <option value="esc" ${lang==="esc"?"selected":""}>ESC (وصل)</option>
+      </select>
+    </div>
+    <div style="text-align:center;margin-top:6px;"><button class="btn ghost viewer-safe" style="font-size:11px;padding:4px 8px;" onclick="printStickerDirect('name')">🔎 الطابعة ما طلعتش في القائمة؟ دوّر عليها بالاسم</button></div>`;
+}
+// نفس الستيكر بأوامر ESC/POS (GS v 0)، للطابعة لو كانت على وضع الوصل
+function stickerEscJob(canvases){
+  const parts = [new Uint8Array([0x1b,0x40])];
+  canvases.forEach(cv=>{
+    const {bmp, wb, H} = stickerBitmap(cv, true);
+    parts.push(new Uint8Array([0x1d,0x76,0x30,0x00, wb & 0xff, wb >> 8, H & 0xff, H >> 8]));
+    parts.push(bmp);
+    parts.push(new Uint8Array([0x1b,0x64,0x04]));
+  });
+  const total = parts.reduce((n,p)=>n+p.length,0);
+  const out = new Uint8Array(total); let o = 0;
+  parts.forEach(p=>{ out.set(p,o); o += p.length; });
+  return out;
+}
 function stickerInvertSetting(){ try{ return localStorage.getItem("bh_sticker_invert")==="1"; }catch(e){ return false; } }
 function setStickerInvert(v){ try{ localStorage.setItem("bh_sticker_invert", v?"1":"0"); }catch(e){} }
 function stickerTsplBytes(canvas){ return stickerTsplJob([canvas]); }
@@ -2025,6 +2057,16 @@ function stickerTsplJob(canvases){
   return out;
 }
 function stickerTsplOne(canvas){
+  const {bmp, wb, H} = stickerBitmap(canvas, false);
+  const enc = new TextEncoder();
+  const head = enc.encode(`CLS\r\nBITMAP 0,0,${wb},${H},0,`);
+  const tail = enc.encode(`\r\nPRINT 1,1\r\n`);
+  const out = new Uint8Array(head.length + bmp.length + tail.length);
+  out.set(head,0); out.set(bmp,head.length); out.set(tail,head.length+bmp.length);
+  return out;
+}
+// blackIsOne: في ESC/POS البت 1 = أسود، وفي TSPL البت 1 = أبيض
+function stickerBitmap(canvas, blackIsOne){
   // 304×200 نقطة = 38×25 مم على 203 نقطة/إنش
   const W = 304, H = 200, wb = W/8;
   const c = document.createElement("canvas"); c.width = W; c.height = H;
@@ -2038,15 +2080,11 @@ function stickerTsplOne(canvas){
     const i = (y*W+x)*4;
     const black = (d[i]*0.3 + d[i+1]*0.59 + d[i+2]*0.11) < 140;
     // في TSPL البت 1 = أبيض والبت 0 = أسود (لو الطابعة عكسها، علامة «مقلوبة» تعكس)
-    const bit = (black !== inv) ? 0 : 1;
+    const dark = (black !== inv);
+    const bit = blackIsOne ? (dark ? 1 : 0) : (dark ? 0 : 1);
     if(bit) bmp[y*wb + (x>>3)] |= (0x80 >> (x & 7));
   }
-  const enc = new TextEncoder();
-  const head = enc.encode(`CLS\r\nBITMAP 0,0,${wb},${H},0,`);
-  const tail = enc.encode(`\r\nPRINT 1,1\r\n`);
-  const out = new Uint8Array(head.length + bmp.length + tail.length);
-  out.set(head,0); out.set(bmp,head.length); out.set(tail,head.length+bmp.length);
-  return out;
+  return { bmp, wb, H };
 }
 async function stickerFindWritable(server){
   const services = await server.getPrimaryServices();
@@ -2058,7 +2096,7 @@ async function stickerFindWritable(server){
   }
   return null;
 }
-async function printStickerDirect(){
+async function printStickerDirect(mode){
   const msg = document.getElementById("stickerPrintMsg");
   const say = t=>{ if(msg) msg.textContent = t; };
   if(!_stickerShare) return;
@@ -2071,26 +2109,40 @@ async function printStickerDirect(){
   try{
     if(!_stickerPrinter || !_stickerPrinter.device.gatt.connected){
       say("اختار الطابعة من القائمة…");
-      const device = (_stickerPrinter && _stickerPrinter.device) || await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: STICKER_PRINTER_SERVICES });
+      // أول حاجة نطلبو القائمة (لازم تكون مباشرة بعد الضغطة، وإلا المتصفح يرفض)
+      const opts = mode==="name"
+        ? { filters: STICKER_PRINTER_NAME_PREFIXES.map(p=>({namePrefix:p})).concat(STICKER_PRINTER_SERVICES.map(u=>({services:[u]}))), optionalServices: STICKER_PRINTER_SERVICES }
+        : { acceptAllDevices: true, optionalServices: STICKER_PRINTER_SERVICES };
+      const device = (mode!=="name" && _stickerPrinter && _stickerPrinter.device) || await navigator.bluetooth.requestDevice(opts);
       say("قاعد نتصل بالطابعة…");
       const server = await device.gatt.connect();
       const ch = await stickerFindWritable(server);
-      if(!ch){ say("اتصلت بالجهاز لكن ما لقيتش فيه مكان نبعت له الطباعة. متأكد إنها الطابعة؟"); return; }
+      if(!ch){ try{ device.gatt.disconnect(); }catch(e){} say("اتصلت بالجهاز «" + (device.name||"بدون اسم") + "» لكن ما لقيتش فيه مكان نبعت له الطباعة. لو فيه في القائمة اسم ثاني للطابعة (زي CC360_BLE)، جرّبه."); return; }
       _stickerPrinter = { device, characteristic: ch };
     }
-    const data = stickerTsplJob(canvases);
+    const data = stickerLangSetting()==="esc" ? stickerEscJob(canvases) : stickerTsplJob(canvases);
     say(canvases.length>1 ? `قاعد نطبع ${canvases.length} ستيكر…` : "قاعد نطبع…");
-    const ch = _stickerPrinter.characteristic, step = 100;
+    // قطع صغيرة (20 بايت) باش ما تضيعش حاجة في البلوتوث الخفيف (BLE) في الآيفون
+    const ch = _stickerPrinter.characteristic;
+    const noResp = ch.properties.writeWithoutResponse && ch.writeValueWithoutResponse;
+    const step = noResp ? 20 : 100;
     for(let i=0;i<data.length;i+=step){
       const part = data.slice(i, i+step);
-      if(ch.properties.writeWithoutResponse && ch.writeValueWithoutResponse){ await ch.writeValueWithoutResponse(part); await new Promise(r=>setTimeout(r, 20)); }
+      if(noResp){ await ch.writeValueWithoutResponse(part); await new Promise(r=>setTimeout(r, 8)); }
       else await ch.writeValue(part);
     }
     say(canvases.length>1 ? `✅ تبعتوا ${canvases.length} ستيكر للطابعة. لو طلعت الألوان مقلوبة، علّم المربع تحت وعاود.` : "✅ تبعتت للطابعة. لو طلعت الألوان مقلوبة، علّم المربع تحت وعاود.");
   }catch(e){
-    if(e && e.name==="NotFoundError"){ say("ما اخترتش طابعة."); return; }
     _stickerPrinter = null;
-    say("ما قدرتش نطبع: " + (e && e.message ? e.message : e) + ". تأكد إن الطابعة شاعلة والبلوتوث مفتوح، وعاود.");
+    const why = (e && e.name ? e.name + ": " : "") + (e && e.message ? e.message : String(e));
+    if(e && e.name==="NotFoundError" && /cancel/i.test(e.message||"")){ say("ما اخترتش طابعة."); return; }
+    let tip = "تأكد إن الطابعة شاعلة، وإن تطبيق الطابعة مسكّر (لو هو متصل بيها، ما تبانش لغيره)، وعاود.";
+    if(e && e.name==="NotFoundError") tip = "ما لقيتش طابعة قريبة. سكّر تطبيق الطابعة، طفّي الطابعة وشغّلها، وجرّب «🔎 دوّر عليها بالاسم». لو برضو ما طلعتش، ممكن الطابعة تخدم بالبلوتوث العادي بس، وهذا المتصفح ما يوصلّهوش.";
+    else if(e && (e.name==="SecurityError" || e.name==="NotAllowedError")) tip = "المتصفح ما خلاناش نفتح قائمة البلوتوث. تأكد إن Bluefy عنده إذن البلوتوث في الإعدادات، وسكّر الصفحة وافتحها من جديد.";
+    else if(e && e.name==="NetworkError") tip = "الطابعة طلعت لكن الاتصال انقطع. قرّبها، وسكّر تطبيق الطابعة، وعاود.";
+    let avail = "";
+    try{ if(navigator.bluetooth.getAvailability){ const ok = await navigator.bluetooth.getAvailability(); if(!ok) avail = " (المتصفح يقول البلوتوث مش متاح)"; } }catch(_){}
+    say("ما قدرتش نطبع. " + tip + " [" + why + "]" + avail);
   }
 }
 /* طباعة كل الستيكرات: لكل الطلبيات اللي في القائمة، ورا بعض */
@@ -2122,6 +2174,7 @@ async function openStickersBulk(ids){
     </div>
     <div id="stickerPrintMsg" style="font-size:12px;color:#666;margin-top:8px;line-height:1.7;"></div>
     <label style="display:flex;gap:6px;align-items:center;justify-content:center;font-size:11px;color:#999;margin-top:6px;cursor:pointer;"><input type="checkbox" class="viewer-safe" style="width:auto;margin:0;" ${stickerInvertSetting()?"checked":""} onchange="setStickerInvert(this.checked)"> الطباعة طلعت مقلوبة الألوان (الأبيض أسود)؟ علّم هنا</label>
+    ${stickerPrinterExtrasHtml()}
     </div>`;
   m.addEventListener("click", e=>{ if(e.target===m) m.remove(); });
   document.body.appendChild(m);
