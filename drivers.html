@@ -126,7 +126,7 @@ let settlePay = {cash:"", card:"", transfers:""}; // تقسيم المبلغ ع�
 
 function esc(s){ return (s||"").toString().replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
 function fmt(n){ return Number(n||0).toLocaleString("en-US",{maximumFractionDigits:2}); }
-function cityGroupLabel(g){ return g==="tripoli" ? "طرابلس" : "مدن أخرى"; }
+function cityGroupLabel(g){ return g==="tripoli" ? "طرابلس" : "شركات التوصيل"; }
 function getInvoiceCardColor(inv){
   if(inv.nonReceiptReason) return "red";
   if(inv.courierResolution){

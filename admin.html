@@ -1567,7 +1567,7 @@ async function checkMoneyDate(date, opts){
 }
 function esc(s){ return (s||"").toString().replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
 function cityGroupOf(city){ return (city||"").trim().includes("طرابلس") ? "tripoli" : "other"; }
-function cityGroupLabel(g){ return g==="tripoli" ? "طرابلس" : "مدن أخرى"; }
+function cityGroupLabel(g){ return g==="tripoli" ? "طرابلس" : "شركات التوصيل"; }
 // خانة «المنطقة» انلغت: المنطقة تنزل في أول العنوان. الفواتير القديمة اللي فيها منطقة محفوظة تبان «المنطقة - العنوان»
 function invoiceFullAddress(inv){
   const z = String((inv && (inv.cityGroup==="tripoli" ? inv.zone : inv.otherZone)) || "").trim();
@@ -4070,7 +4070,7 @@ function renderSalesPage(){
       ${buildTable(tripoliRecords.slice(0, listLimit.sales))}${moreBtnHtml('sales', tripoliRecords.length)}
     </div>
     <div class="section">
-      <div class="section-title">🌍 فواتير مدن أخرى (${otherRecords.length})</div>
+      <div class="section-title">🚚 فواتير شركات التوصيل (${otherRecords.length})</div>
       ${buildTable(otherRecords.slice(0, listLimit.sales))}${moreBtnHtml('sales', otherRecords.length)}
     </div>
   `;
@@ -4902,7 +4902,7 @@ function renderPendingPage(){
 
   const pendingList = state.pendingInvoices.filter(i=>(i.status==="pending"||i.status==="shortage") && i.deliveryStage==="pending").filter(invMatchesSearch).slice().sort(invNewestFirst);
 
-  const buildPendingRows = (list) => list.map(inv=>{
+  const buildPendingRows = (list) => list.map((inv, idx)=>{
     const qty = inv.items.reduce((s,it)=>s+(Number(it.qty)||0),0);
     const loc = invoiceLocationLabels(inv);
     const check = inv.status==="shortage" ? checkPendingStockAvailability(inv.items) : null;
@@ -4914,12 +4914,13 @@ function renderPendingPage(){
     const actionBtn = inv.status==="shortage"
       ? `<button class="btn gold" onclick="startResolvePending('${inv.id}')">🔄 تحقق من التوفر</button>`
       : `<button class="btn gold viewer-safe" onclick="startAssignCourier('${inv.id}')">🚚 تحويل للتوصيل</button>`;
-    return `
+    return collapsibleInvRow(inv, idx, 10, `
     <tr style="${inv.status==='shortage'?'background:var(--danger-soft);':''}"><td><span class="invoice-badge">${cityGroupLabel(inv.cityGroup)} #${inv.number}</span>${chatCellHtml(inv)}</td><td>${fmtDate(inv.date)}</td><td>${phonesCellHtml(inv)}</td>
       <td>${esc(loc.city)}</td><td>${esc(loc.address)}</td>
       <td>${fmtNum(qty)}</td><td>${fmt(inv.totalAmount)}${prepaidCellHtml(inv)}</td><td>${statusTag(inv.status)}</td>
       <td><details><summary>عرض (${inv.items.length})</summary><ul>${itemsHtml}</ul></details></td>
-      <td style="display:flex;gap:6px;flex-wrap:wrap;">${actionBtn}<button class="btn ghost" onclick="startPrepayment('${inv.id}')">💳 دفعة مقدمة</button><button class="btn ghost viewer-safe" onclick="editPendingInvoice('${inv.id}')">✎ تعديل</button><button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost viewer-safe" onclick="openStickerForInvoice('${inv.id}')">🏷 طباعة ستيكر</button><button class="btn ghost viewer-safe" onclick="deletePendingInvoice('${inv.id}')">حذف</button></td></tr>`;
+      <td style="display:flex;gap:6px;flex-wrap:wrap;">${actionBtn}<button class="btn ghost" onclick="startPrepayment('${inv.id}')">💳 دفعة مقدمة</button><button class="btn ghost viewer-safe" onclick="editPendingInvoice('${inv.id}')">✎ تعديل</button><button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost viewer-safe" onclick="openStickerForInvoice('${inv.id}')">🏷 طباعة ستيكر</button><button class="btn ghost viewer-safe" onclick="deletePendingInvoice('${inv.id}')">حذف</button></td></tr>`,
+      { style: inv.status==='shortage'?'background:var(--danger-soft);':'', extra: inv.status==='shortage'?'<span style="color:var(--danger);font-weight:700;">⚠ نواقص</span> ':'', right: fmt(inv.totalAmount) });
   }).join("") || `<tr><td colspan="10" class="empty-row">لا توجد فواتير معلقة في هذا التصنيف</td></tr>`;
   const pendingRowsTripoli = buildPendingRows(pendingList.filter(i=>i.cityGroup==="tripoli"));
   const pendingRowsOther = buildPendingRows(pendingList.filter(i=>i.cityGroup==="other"));
@@ -4948,7 +4949,7 @@ function renderPendingPage(){
         <div class="field"><label>التصنيف</label>
           <select id="pd_cityGroup" ${editingPendingId?'disabled':''} onchange="onPdCityGroupChange(this.value)">
             <option value="tripoli" ${pdDraftCityGroup==='tripoli'?'selected':''}>طرابلس</option>
-            <option value="other" ${pdDraftCityGroup==='other'?'selected':''}>مدن أخرى</option>
+            <option value="other" ${pdDraftCityGroup==='other'?'selected':''}>شركات التوصيل</option>
           </select>
         </div>
       </div>
@@ -5003,7 +5004,7 @@ function renderPendingPage(){
       </div>
     </div>
     <div class="section">
-      <div class="section-title">🌍 الفواتير المعلقة — مدن أخرى (${pendingList.filter(i=>i.cityGroup==="other").length})</div>
+      <div class="section-title">🚚 الفواتير المعلقة — شركات التوصيل (${pendingList.filter(i=>i.cityGroup==="other").length})</div>
       <div class="table-wrap" style="max-height:420px;">
         <table><thead><tr><th>الفاتورة</th><th>التاريخ</th><th>الهاتف</th><th>المدينة</th><th>العنوان</th><th>عدد القطع</th><th>الإجمالي</th><th>الحالة</th><th>الأصناف</th><th></th></tr></thead>
         <tbody>${pendingRowsOther}</tbody></table>
@@ -5011,6 +5012,23 @@ function renderPendingPage(){
     </div>
     <datalist id="globalColorList">${colorDatalistOptions()}</datalist>
   `;
+}
+/* الفواتير تطلع مسكّرة (سطر قصير) وتنفتح بضغطة، كيف بوابة المندوبين — وحدة بس مفتوحة في المرة */
+let adminExpandedInv = null;
+function toggleAdminInv(id){ adminExpandedInv = adminExpandedInv===id ? null : id; render(); }
+function invCollapsedSummary(inv, idx, extra){
+  const loc = invoiceLocationLabels(inv);
+  const place = [loc.city, loc.address].filter(x=>x && x!=="-").join(" - ") || "-";
+  return `<b>${idx+1}.</b> <span class="invoice-badge">${cityGroupLabel(inv.cityGroup)} #${inv.number}</span> ${extra||""}<span style="color:var(--muted);">📍 ${esc(place)}</span>`;
+}
+// يرجّع سطر مسكّر، ولا (لو مفتوحة) سطر «إخفاء» + السطر الكامل
+function collapsibleInvRow(inv, idx, colspan, fullRowHtml, opts){
+  opts = opts || {};
+  const style = opts.style || "";
+  if(adminExpandedInv !== inv.id){
+    return `<tr class="inv-collapsed" style="cursor:pointer;${style}" onclick="toggleAdminInv('${inv.id}')"><td colspan="${colspan}" style="white-space:normal;line-height:1.9;">${invCollapsedSummary(inv, idx, opts.extra)} <span style="float:left;color:var(--muted);">${opts.right||""} ▼</span></td></tr>`;
+  }
+  return `<tr style="cursor:pointer;background:var(--wine-soft);" onclick="toggleAdminInv('${inv.id}')"><td colspan="${colspan}" style="white-space:normal;">${invCollapsedSummary(inv, idx, opts.extra)} <span style="float:left;font-weight:700;">▲ إخفاء</span></td></tr>${fullRowHtml}`;
 }
 /* يجمع الطلبيات حسب اسم المندوب/الشركة: كل اسم وتحته طلبياته */
 function groupInvoicesByCourier(list){
@@ -5038,7 +5056,7 @@ function renderInDeliveryPage(){
 
   const inDeliveryList = state.pendingInvoices.filter(i=>(i.status==="pending"||i.status==="shortage") && i.deliveryStage==="in_delivery").filter(invMatchesSearch).slice().sort(invNewestFirst);
 
-  const buildRows = (list, showCourierName) => list.map(inv=>{
+  const buildRows = (list, showCourierName) => list.map((inv, idx)=>{
     const qty = inv.items.reduce((s,it)=>s+(Number(it.qty)||0),0);
     const loc = invoiceLocationLabels(inv);
     const nonReceipt = !!inv.nonReceiptReason;
@@ -5050,11 +5068,12 @@ function renderInDeliveryPage(){
       : (inv.courierType==="rep"
         ? `<button class="btn gold viewer-safe" onclick="startCourierManualSettle('${inv.id}')">📝 تسجيل التسليم يدوياً</button><button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost viewer-safe" onclick="openStickerForInvoice('${inv.id}')">🏷 طباعة ستيكر</button><button class="btn ghost" onclick="undoAssignCourier('${inv.id}')">↩ إلغاء التحويل</button><button class="btn ghost" onclick="cancelOrder('${inv.id}')" style="color:var(--danger);border-color:var(--danger);">❌ إلغاء الطلبية</button>`
         : `<button class="btn gold viewer-safe" onclick="startResolvePending('${inv.id}')">✅ تسوية</button><button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost viewer-safe" onclick="openStickerForInvoice('${inv.id}')">🏷 طباعة ستيكر</button><button class="btn ghost" onclick="undoAssignCourier('${inv.id}')">↩ إلغاء التحويل</button><button class="btn ghost" onclick="cancelOrder('${inv.id}')" style="color:var(--danger);border-color:var(--danger);">❌ إلغاء الطلبية</button>`));
-    return `
+    return collapsibleInvRow(inv, idx, showCourierName?9:8, `
     <tr style="${nonReceipt?statusColorStyle('red'):''}"><td><span class="invoice-badge">${cityGroupLabel(inv.cityGroup)} #${inv.number}</span>${chatCellHtml(inv)}</td><td>${fmtDate(inv.date)}</td><td>${phonesCellHtml(inv)}</td>
       ${nameCell}<td>${esc(loc.city)}</td><td>${esc(loc.address)}</td>
       <td>${fmtNum(qty)}</td><td>${fmt(inv.totalAmount)}${prepaidCellHtml(inv)}</td>
-      <td style="display:flex;flex-direction:column;align-items:flex-start;gap:6px;">${returnBadge}<div style="display:flex;gap:6px;flex-wrap:wrap;">${actionButtons}</div></td></tr>`;
+      <td style="display:flex;flex-direction:column;align-items:flex-start;gap:6px;">${returnBadge}<div style="display:flex;gap:6px;flex-wrap:wrap;">${actionButtons}</div></td></tr>`,
+      { style: nonReceipt?statusColorStyle('red'):'', extra: nonReceipt?'<span style="color:var(--danger);font-weight:700;">🔴 لم يستلم</span> ':'', right: fmt(inv.totalAmount) });
   }).join("") || `<tr><td colspan="10" class="empty-row">لا توجد طلبيات في هذا التصنيف</td></tr>`;
 
   const tableHead = `<tr><th>الفاتورة</th><th>التاريخ</th><th>الهاتف</th><th>المدينة</th><th>العنوان</th><th>عدد القطع</th><th>الإجمالي</th><th></th></tr>`;
@@ -5078,12 +5097,12 @@ function renderInDeliveryPage(){
       <div class="table-wrap" style="max-height:420px;"><table><thead>${tableHead}</thead><tbody>${buildRows(ownerList, false)}</tbody></table></div>
     </div>
     <div class="section">
-      <div class="section-title">🚛 شركات التوصيل (${companyList.length})</div>
-      ${renderCourierGroups(companyList, "🚛", "لا توجد طلبيات قيد التوصيل لدى شركات التوصيل", tableHead, buildRows)}
-    </div>
-    <div class="section">
       <div class="section-title">🚴 المندوبون (${repList.length})</div>
       ${renderCourierGroups(repList, "🚴", "لا توجد طلبيات قيد التوصيل لدى المندوبين", tableHead, buildRows)}
+    </div>
+    <div class="section">
+      <div class="section-title">🚛 شركات التوصيل (${companyList.length})</div>
+      ${renderCourierGroups(companyList, "🚛", "لا توجد طلبيات قيد التوصيل لدى شركات التوصيل", tableHead, buildRows)}
     </div>
   `;
 }
@@ -5094,7 +5113,7 @@ function renderDeliveredPage(){
 
   const deliveredList = state.pendingInvoices.filter(i=>(i.status==="pending"||i.status==="shortage") && i.deliveryStage==="delivered").filter(invMatchesSearch).slice().sort(invNewestFirst);
 
-  const buildRows = (list, showCourierName) => list.map(inv=>{
+  const buildRows = (list, showCourierName) => list.map((inv, idx)=>{
     const cr = inv.courierResolution;
     const loc = invoiceLocationLabels(inv);
     const soldQty = cr ? cr.items.reduce((s,it)=>s+(Number(it.soldQty)||0),0) : 0;
@@ -5108,11 +5127,12 @@ function renderDeliveredPage(){
       </div>
       <button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost viewer-safe" onclick="openStickerForInvoice('${inv.id}')">🏷 طباعة ستيكر</button>
       <button class="btn ghost" onclick="cancelOrder('${inv.id}')" style="color:var(--danger);border-color:var(--danger);">❌ إلغاء الطلبية</button>`;
-    return `
+    return collapsibleInvRow(inv, idx, showCourierName?10:9, `
     <tr style="${statusColorStyle(color)}"><td><span class="invoice-badge">${cityGroupLabel(inv.cityGroup)} #${inv.number}</span> ${statusBadge}${chatCellHtml(inv)}</td><td>${fmtDate(inv.date)}</td>
       ${nameCell}<td>${esc(loc.city)}</td><td>${esc(loc.address)}</td>
       <td>${fmtNum(soldQty)}</td><td>${fmt(cr ? cr.items.reduce((s,it)=>s+(it.price*it.soldQty),0) : 0)}</td><td>${cr ? esc(paymentsSummary(cr.payments)) : "-"}</td><td>${cr ? fmt(cr.deliveryPriceFinal||0) : "-"}</td>
-      <td style="display:flex;gap:6px;flex-wrap:wrap;align-items:flex-start;">${actionButtons}</td></tr>`;
+      <td style="display:flex;gap:6px;flex-wrap:wrap;align-items:flex-start;">${actionButtons}</td></tr>`,
+      { style: statusColorStyle(color), extra: statusBadge ? statusBadge+" " : "", right: fmt(cr ? cr.items.reduce((s,it)=>s+(it.price*it.soldQty),0) : 0) });
   }).join("") || `<tr><td colspan="11" class="empty-row">لا توجد طلبيات في هذا التصنيف</td></tr>`;
 
   const tableHeadNoName = `<tr><th>الفاتورة</th><th>التاريخ</th><th>المدينة</th><th>العنوان</th><th>عدد القطع المُباعة</th><th>المبلغ</th><th>طريقة الدفع</th><th>قيمة التوصيل</th><th></th></tr>`;
@@ -6430,11 +6450,11 @@ function renderStoreOrdersPage(){
   if(!supabaseClient) return `<div class="section"><div class="section-title">⚠ غير متصل بقاعدة البيانات السحابية</div><div class="section-hint">طلبات المتجر تحتاج الاتصال بـ Supabase من صفحة الحسابات.</div></div>`;
   const list = customerOrdersCache.filter(o=>o.status==="new").slice().sort((a,b)=> new Date(b.created_at)-new Date(a.created_at));
   const active = list;
-  const card = (o)=>{
+  const card = (o, idx)=>{
     const od = o.order_data || {};
     const items = od.items||[];
     const total = od.total!==undefined ? Number(od.total) : items.reduce((s,it)=>s+(Number(it.price)||0)*(Number(it.qty)||0),0);
-    const place = od.cityGroup==="tripoli" ? ("طرابلس" + (od.zone?" — "+od.zone:"")) : ((od.otherCityName||"مدن أخرى") + (od.otherZone?" — "+od.otherZone:""));
+    const place = od.cityGroup==="tripoli" ? ("طرابلس" + (od.zone?" — "+od.zone:"")) : ((od.otherCityName||"شركات التوصيل") + (od.otherZone?" — "+od.otherZone:""));
     const itemsHtml = items.map(it=>{
       const cat = state.categories.find(c=>c.id===it.catId);
       let warn = "";
@@ -6442,7 +6462,14 @@ function renderStoreOrdersPage(){
       return `<li>${esc(cat?catFullLabel(cat):(it.catName||"-"))}${it.color?" — <b>"+esc(it.color)+"</b>":""} × ${fmtNum(it.qty)} <span style="color:var(--muted);">(${fmt(it.price)})</span>${warn}</li>`;
     }).join("");
     const status = `<span class="tag" style="background:#FFF3D6;color:#8A5A00;">🔒 محجوز لين تأكد أو ترفض</span>`;
+    const addrShort = [od.cityGroup==="tripoli" ? "طرابلس" : (od.otherCityName||""), invoiceFullAddress({cityGroup: od.cityGroup, zone: od.zone, otherZone: od.otherZone, city: od.city})].filter(Boolean).join(" - ");
+    if(adminExpandedInv !== o.id){
+      return `<div class="store-order-card ${o.seen_at?'':'unseen'}" style="cursor:pointer;padding:10px 12px;" onclick="toggleAdminInv('${o.id}')">
+        <b>${idx+1}.</b> <b>${esc(od.phone1||"-")}</b> ${o.seen_at?"":'<span class="tag" style="background:#D93636;color:#fff;">جديد</span>'} <span style="color:var(--muted);">📍 ${esc(addrShort||"-")}</span>
+        <span style="float:left;"><b>${fmt(total)}</b> ▼</span></div>`;
+    }
     return `<div class="store-order-card ${o.seen_at?'':'unseen'}">
+      <div style="text-align:left;cursor:pointer;font-weight:700;font-size:12px;margin-bottom:4px;" onclick="toggleAdminInv('${o.id}')">▲ إخفاء</div>
       <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center;">
         <div><b>${esc(od.phone1||"-")}</b>${od.phone2?" / "+esc(od.phone2):""} ${o.seen_at?"":'<span class="tag" style="background:#D93636;color:#fff;">جديد</span>'}</div>
         <div style="font-size:12px;color:var(--muted);">${fmtDateTime(o.created_at)}</div>
@@ -6479,7 +6506,7 @@ function renderStoreOrdersPage(){
       <div class="section-title">🔒 طلبات بانتظار التأكيد (${active.length})</div>
       <div class="section-hint">كميات هذه الطلبات مخصومة من المتجر ومحجوزة في المنظومة. <b>تأكيد</b> يفتح فورم الفاتورة المبدئية معبّأ (أضف سعر التوصيل ثم احفظ)، و<b>رفض</b> يرجع الكمية للمتجر فوراً. الطلب يقعد محجوز بدون مدة لين تأكده أو ترفضه.</div>
       <button class="btn secondary viewer-safe" onclick="refreshCustomerOrders()">🔄 تحديث</button>
-      <div style="margin-top:12px;">${active.map(card).join("") || '<div class="empty-row" style="padding:14px;">لا توجد طلبات بانتظار التأكيد</div>'}</div>
+      <div style="margin-top:12px;">${active.map((o,i)=>card(o,i)).join("") || '<div class="empty-row" style="padding:14px;">لا توجد طلبات بانتظار التأكيد</div>'}</div>
     </div>
     ${settingsHtml}`;
 }
