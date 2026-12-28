@@ -573,8 +573,7 @@ function openCartModal(){
     ${ckCityGroup==="tripoli"
       ? `<div class="field"><label>المدينة</label><input type="text" value="طرابلس" disabled style="background:#F0EBDD;color:var(--muted);"></div>`
       : `<div class="field"><label>المدينة</label><input type="text" id="ck_otherCity" value="${esc(ckOtherCity)}" onchange="ckOtherCity=this.value" placeholder="اسم المدينة"></div>`}
-    <div class="field"><label>المنطقة</label><input type="text" id="ck_zone" value="${esc(ckZone)}" onchange="ckZone=this.value" placeholder="اسم المنطقة/الحي"></div>
-    <div class="field"><label>العنوان</label><input type="text" id="ck_city" value="${esc(ckCity)}" onchange="ckCity=this.value" placeholder="عنوانك بالتفصيل"></div>
+    <div class="field"><label>العنوان</label><input type="text" id="ck_city" value="${esc(ckCity)}" onchange="ckCity=this.value" placeholder="المنطقة - باقي العنوان بالتفصيل"></div>
     <div class="field"><label>ملاحظات (اختياري)</label><textarea id="ck_notes" rows="2" onchange="ckNotes=this.value">${esc(ckNotes)}</textarea></div>
     <button class="btn" style="background:var(--wine);color:#fff;width:100%;font-size:14px;padding:12px;" id="ck_submit" onclick="submitOrder()">✅ تأكيد الطلب</button>
     <button class="btn" style="background:transparent;color:var(--muted);width:100%;margin-top:6px;" onclick="closeCartModal()">إغلاق</button>
@@ -600,7 +599,6 @@ async function submitOrder(){
   const cityGroup = document.getElementById("ck_cityGroup").value;
   const otherCityEl = document.getElementById("ck_otherCity");
   const otherCityName = cityGroup==="other" && otherCityEl ? otherCityEl.value.trim() : "";
-  const zone = document.getElementById("ck_zone").value.trim();
   const city = document.getElementById("ck_city").value.trim();
   const phone2 = document.getElementById("ck_phone2").value.trim();
   const notes = document.getElementById("ck_notes").value.trim();
@@ -611,8 +609,8 @@ async function submitOrder(){
 
   const orderData = {
     phone1, phone2, cityGroup, otherCityName,
-    zone: cityGroup==="tripoli" ? zone : "",
-    otherZone: cityGroup==="other" ? zone : "",
+    zone: "",
+    otherZone: "",
     city, notes,
     items: cart.map(c=>({catId:c.catId, color:c.color, price:c.price, qty:c.qty}))
   };
