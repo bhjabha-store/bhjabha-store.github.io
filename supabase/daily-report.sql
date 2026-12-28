@@ -95,6 +95,11 @@ begin
      where p ->> 'date' = v_today::text
   ) x where f > 0.0001;
   v_exp := round(v_exp + v_card, 2);
+  if v_is_today then
+    -- الأعداد والأرصدة من آخر حفظ في المنظومة: نكتبوا وقته باش يكون واضح
+    v_note := E'\nℹ الأعداد والأرصدة من آخر حفظ في المنظومة ('
+              || to_char((s ->> 'at')::timestamptz at time zone 'Africa/Tripoli', 'HH24:MI') || ')';
+  end if;
   s := s || jsonb_build_object('expenses', v_exp,
          'net', round(coalesce((s ->> 'profit')::numeric, 0) + coalesce((s ->> 'delivery')::numeric, 0) - v_exp, 2));
 
@@ -109,7 +114,7 @@ begin
     || '🛵 التوصيل: ' || num((s ->> 'delivery')::numeric) || E' د.ل\n'
     || '🧾 المصروفات: ' || num((s ->> 'expenses')::numeric) || E' د.ل\n'
     || '✅ <b>الصافي: ' || num((s ->> 'net')::numeric) || E' د.ل</b> (ربح + توصيل − مصروفات)\n\n'
-    || '🆕 فواتير جديدة اليوم: ' || num((s ->> 'newToday')::numeric) || E'\n'
+    || '🆕 فواتير مبدئية جديدة اليوم: ' || num((s ->> 'newToday')::numeric) || E'\n'
     || '🛍 طلبات المتجر اليوم: ' || v_store_today || ' (بانتظار التأكيد: ' || v_store_open || E')\n'
     || '⏳ مبدئية: ' || num((s ->> 'pending')::numeric) || E'\n'
     || '🚚 قيد التسليم: ' || num((s ->> 'inDelivery')::numeric) || E'\n'
