@@ -737,6 +737,7 @@ const CHAT_CHANNELS = {
 };
 let pdDraftChannel = (()=>{ try{ return localStorage.getItem("bh_last_channel")||""; }catch(e){ return ""; } })();
 let pdDraftChatName = "";
+let pdDraftShipCode = ""; // كود الشحنة (شركات التوصيل) — مش إجباري
 let invSearchQuery = "";
 function chatChannelOptions(sel){
   return `<option value="">— اختر —</option>` + Object.keys(CHAT_CHANNELS).map(k=>`<option value="${k}" ${sel===k?'selected':''}>${CHAT_CHANNELS[k].icon} ${CHAT_CHANNELS[k].label}</option>`).join("");
@@ -780,7 +781,7 @@ function chatCellHtml(inv){
 function invMatchesSearch(inv){
   const q = normalizeSearch(invSearchQuery);
   if(!q) return true;
-  const hay = normalizeSearch([inv.number, "#"+inv.number, inv.phone1, inv.phone2, inv.chatName, inv.city, inv.zone, inv.otherCityName, inv.otherZone, inv.courierName].join(" "));
+  const hay = normalizeSearch([inv.number, "#"+inv.number, inv.phone1, inv.phone2, inv.chatName, inv.city, inv.zone, inv.otherCityName, inv.otherZone, inv.courierName, inv.shipCode].join(" "));
   return hay.includes(q);
 }
 function normalizeSearch(t){ return (t===undefined||t===null?"":String(t)).toLowerCase().replace(/[أإآ]/g,"ا").replace(/ة/g,"ه").replace(/ى/g,"ي").replace(/^@/,"").trim(); }
@@ -1567,7 +1568,7 @@ async function checkMoneyDate(date, opts){
 }
 function esc(s){ return (s||"").toString().replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
 function cityGroupOf(city){ return (city||"").trim().includes("طرابلس") ? "tripoli" : "other"; }
-function cityGroupLabel(g){ return g==="tripoli" ? "طرابلس" : "مدن أخرى"; }
+function cityGroupLabel(g){ return g==="tripoli" ? "طرابلس" : "شركات التوصيل"; }
 // خانة «المنطقة» انلغت: المنطقة تنزل في أول العنوان. الفواتير القديمة اللي فيها منطقة محفوظة تبان «المنطقة - العنوان»
 function invoiceFullAddress(inv){
   const z = String((inv && (inv.cityGroup==="tripoli" ? inv.zone : inv.otherZone)) || "").trim();
@@ -1941,8 +1942,12 @@ function drawInvoiceStickerCanvas(inv){
   ctx.font = `bold 66px ${STICKER_FONT}`;
   ctx.fillText("متجر", right - 40, 100);
   ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(pad, 148); ctx.lineTo(right, 148); ctx.stroke();
-  ctx.font = `bold 46px ${STICKER_FONT}`;
-  ctx.fillText(String(inv.phone1||"").trim() || "-", right, 206);
+  // فواتير شركات التوصيل: كود الشحنة بدل رقم الهاتف (لو ما فيش كود، يطلع الرقم)
+  const code = inv.cityGroup==="other" ? String(inv.shipCode||"").trim() : "";
+  const mainLine = code || String(inv.phone1||"").trim() || "-";
+  let ms = 46;
+  do{ ctx.font = `bold ${ms}px ${STICKER_FONT}`; ms -= 2; } while(ms>=26 && ctx.measureText(mainLine).width > right - pad);
+  ctx.fillText(mainLine, right, 206);
   const loc = invoiceLocationLabels(inv);
   const addr = [loc.city, loc.address].filter(x=>x && x!=="-").join(" - ") || "-";
   let size = 38, lines;
@@ -1973,6 +1978,7 @@ async function openStickerForInvoice(id){
   m.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px;";
   m.innerHTML = `<div style="background:#fff;border-radius:12px;padding:16px;max-width:420px;width:100%;text-align:center;">
     <div style="font-weight:700;margin-bottom:10px;">🏷 ستيكر الفاتورة #${esc(String(inv.number))}</div>
+    ${inv.cityGroup==="other" && !String(inv.shipCode||"").trim() ? `<div style="font-size:12px;color:#8A5A00;background:#FFF3D6;border-radius:6px;padding:6px;margin-bottom:8px;">📦 الفاتورة هذي ما فيهاش كود شحنة، فطلع رقم الهاتف. زيد الكود من «قيد التوصيل» وعاود الستيكر.</div>` : ""}
     <img src="${dataUrl}" alt="ستيكر" style="width:100%;border:1px solid #ccc;border-radius:6px;background:#fff;">
     <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:10px;">
       <button class="btn viewer-safe" onclick="printStickerDirect()">🖨 طباعة مباشرة</button>
@@ -2007,7 +2013,18 @@ const STICKER_PRINTER_SERVICES = [0xff00, 0xffe0, 0x18f0, 0xae30, 0xae00, 0xfee7
   "49535343-fe7d-4ae5-8fa9-9fafd205e455", "e7810a71-73ae-499d-8c15-faa9aef0c3f2", "000018f0-0000-1000-8000-00805f9b34fb"];
 function stickerInvertSetting(){ try{ return localStorage.getItem("bh_sticker_invert")==="1"; }catch(e){ return false; } }
 function setStickerInvert(v){ try{ localStorage.setItem("bh_sticker_invert", v?"1":"0"); }catch(e){} }
-function stickerTsplBytes(canvas){
+function stickerTsplBytes(canvas){ return stickerTsplJob([canvas]); }
+// أمر طباعة واحد لستيكر ولا أكثر، ورا بعض (SIZE/GAP مرة وحدة، وبعدها CLS + BITMAP + PRINT لكل ستيكر)
+function stickerTsplJob(canvases){
+  const enc = new TextEncoder();
+  const parts = [enc.encode(`SIZE 38 mm,25 mm\r\nGAP 2 mm,0 mm\r\nDIRECTION 1\r\n`)];
+  canvases.forEach(cv=>{ const b = stickerTsplOne(cv); parts.push(b); });
+  const total = parts.reduce((n,p)=>n+p.length,0);
+  const out = new Uint8Array(total); let o = 0;
+  parts.forEach(p=>{ out.set(p,o); o += p.length; });
+  return out;
+}
+function stickerTsplOne(canvas){
   // 304×200 نقطة = 38×25 مم على 203 نقطة/إنش
   const W = 304, H = 200, wb = W/8;
   const c = document.createElement("canvas"); c.width = W; c.height = H;
@@ -2025,7 +2042,7 @@ function stickerTsplBytes(canvas){
     if(bit) bmp[y*wb + (x>>3)] |= (0x80 >> (x & 7));
   }
   const enc = new TextEncoder();
-  const head = enc.encode(`SIZE 38 mm,25 mm\r\nGAP 2 mm,0 mm\r\nDIRECTION 1\r\nCLS\r\nBITMAP 0,0,${wb},${H},0,`);
+  const head = enc.encode(`CLS\r\nBITMAP 0,0,${wb},${H},0,`);
   const tail = enc.encode(`\r\nPRINT 1,1\r\n`);
   const out = new Uint8Array(head.length + bmp.length + tail.length);
   out.set(head,0); out.set(bmp,head.length); out.set(tail,head.length+bmp.length);
@@ -2044,7 +2061,9 @@ async function stickerFindWritable(server){
 async function printStickerDirect(){
   const msg = document.getElementById("stickerPrintMsg");
   const say = t=>{ if(msg) msg.textContent = t; };
-  if(!_stickerShare || !_stickerShare.canvas) return;
+  if(!_stickerShare) return;
+  const canvases = _stickerShare.canvases || (_stickerShare.canvas ? [_stickerShare.canvas] : []);
+  if(!canvases.length) return;
   if(!navigator.bluetooth){
     say("Safari في الآيفون ما يدعمش الطباعة بالبلوتوث. للطباعة المباشرة افتح المنظومة من متصفح Bluefy (من App Store)، ولا اضغط «💾 حفظ» واطبعها من OpenLabel.");
     return;
@@ -2059,20 +2078,57 @@ async function printStickerDirect(){
       if(!ch){ say("اتصلت بالجهاز لكن ما لقيتش فيه مكان نبعت له الطباعة. متأكد إنها الطابعة؟"); return; }
       _stickerPrinter = { device, characteristic: ch };
     }
-    const data = stickerTsplBytes(_stickerShare.canvas);
-    say("قاعد نطبع…");
+    const data = stickerTsplJob(canvases);
+    say(canvases.length>1 ? `قاعد نطبع ${canvases.length} ستيكر…` : "قاعد نطبع…");
     const ch = _stickerPrinter.characteristic, step = 100;
     for(let i=0;i<data.length;i+=step){
       const part = data.slice(i, i+step);
       if(ch.properties.writeWithoutResponse && ch.writeValueWithoutResponse){ await ch.writeValueWithoutResponse(part); await new Promise(r=>setTimeout(r, 20)); }
       else await ch.writeValue(part);
     }
-    say("✅ تبعتت للطابعة. لو طلعت الألوان مقلوبة، علّم المربع تحت وعاود.");
+    say(canvases.length>1 ? `✅ تبعتوا ${canvases.length} ستيكر للطابعة. لو طلعت الألوان مقلوبة، علّم المربع تحت وعاود.` : "✅ تبعتت للطابعة. لو طلعت الألوان مقلوبة، علّم المربع تحت وعاود.");
   }catch(e){
     if(e && e.name==="NotFoundError"){ say("ما اخترتش طابعة."); return; }
     _stickerPrinter = null;
     say("ما قدرتش نطبع: " + (e && e.message ? e.message : e) + ". تأكد إن الطابعة شاعلة والبلوتوث مفتوح، وعاود.");
   }
+}
+/* طباعة كل الستيكرات: لكل الطلبيات اللي في القائمة، ورا بعض */
+async function openStickersBulk(ids){
+  const list = (ids||[]).map(id=>state.pendingInvoices.find(i=>i.id===id)).filter(Boolean);
+  if(!list.length){ showToast("ما فيش طلبيات"); return; }
+  const logo = stickerLogoImage();
+  if(!logo.complete){ await new Promise(res=>{ logo.onload = res; logo.onerror = res; setTimeout(res, 3000); }); }
+  const canvases = list.map(inv=>drawInvoiceStickerCanvas(inv));
+  // صورة وحدة فيها كل الستيكرات تحت بعض، للحفظ
+  const gap = 24, sheet = document.createElement("canvas");
+  sheet.width = STICKER_W; sheet.height = canvases.length*STICKER_H + (canvases.length-1)*gap;
+  const sx = sheet.getContext("2d"); sx.fillStyle = "#fff"; sx.fillRect(0,0,sheet.width,sheet.height);
+  canvases.forEach((cv,i)=>{ sx.drawImage(cv, 0, i*(STICKER_H+gap)); if(i){ sx.fillStyle="#999"; sx.fillRect(0, i*(STICKER_H+gap)-gap/2-1, STICKER_W, 2); sx.fillStyle="#fff"; } });
+  _stickerShare = { dataUrl: sheet.toDataURL("image/png"), name: `stickers-${list.length}.png`, canvases };
+  const noCode = list.filter(inv=>inv.cityGroup==="other" && !String(inv.shipCode||"").trim()).map(inv=>"#"+inv.number);
+  const old = document.getElementById("stickerModal"); if(old) old.remove();
+  const m = document.createElement("div");
+  m.id = "stickerModal";
+  m.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px;";
+  m.innerHTML = `<div style="background:#fff;border-radius:12px;padding:16px;max-width:420px;width:100%;text-align:center;max-height:92vh;display:flex;flex-direction:column;">
+    <div style="font-weight:700;margin-bottom:8px;">🏷 ${list.length} ستيكر</div>
+    ${noCode.length ? `<div style="font-size:12px;color:#8A5A00;background:#FFF3D6;border-radius:6px;padding:6px;margin-bottom:8px;">📦 ما فيهمش كود شحنة، فطلع فيهم رقم الهاتف: ${esc(noCode.join("، "))}</div>` : ""}
+    <div style="overflow:auto;flex:1;border:1px solid #eee;border-radius:6px;padding:6px;">${canvases.map(cv=>`<img src="${cv.toDataURL("image/png")}" style="width:100%;border:1px solid #ccc;border-radius:4px;margin-bottom:6px;">`).join("")}</div>
+    <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:10px;">
+      <button class="btn viewer-safe" onclick="printStickerDirect()">🖨 طباعة الكل مباشرة</button>
+      <button class="btn ghost viewer-safe" onclick="saveStickerImage()">💾 حفظ الكل في صورة</button>
+      <button class="btn ghost viewer-safe" onclick="document.getElementById('stickerModal').remove()">إغلاق</button>
+    </div>
+    <div id="stickerPrintMsg" style="font-size:12px;color:#666;margin-top:8px;line-height:1.7;"></div>
+    <label style="display:flex;gap:6px;align-items:center;justify-content:center;font-size:11px;color:#999;margin-top:6px;cursor:pointer;"><input type="checkbox" class="viewer-safe" style="width:auto;margin:0;" ${stickerInvertSetting()?"checked":""} onchange="setStickerInvert(this.checked)"> الطباعة طلعت مقلوبة الألوان (الأبيض أسود)؟ علّم هنا</label>
+    </div>`;
+  m.addEventListener("click", e=>{ if(e.target===m) m.remove(); });
+  document.body.appendChild(m);
+}
+function stickersBulkBtn(list, label){
+  if(!list.length) return "";
+  return `<button class="btn ghost viewer-safe" style="margin:4px 0;" onclick="openStickersBulk(${esc(JSON.stringify(list.map(i=>i.id)))})">🏷 ${label} (${list.length})</button>`;
 }
 function shareStickerImage(){
   if(!_stickerShare) return;
@@ -2113,6 +2169,7 @@ function printPendingInvoice(id){
   const addressLine = [loc.city, loc.address].filter(x=>x && x!=="-").join(" - ") || "-";
   const meta = [`التاريخ: ${esc(inv.date)}`, `الهاتف 1: ${esc(inv.phone1||'-')}${phoneCopyBtnHtml(inv.phone1)}`, `الهاتف 2: ${esc(inv.phone2||'-')}${phoneCopyBtnHtml(inv.phone2)}`, `العنوان: ${esc(addressLine)}`];
   if(Number(inv.deliveryPrice)>0) meta.push(`سعر التوصيل: ${fmt(inv.deliveryPrice||0)}`);
+  if(inv.shipCode) meta.push(`كود الشحنة: ${esc(inv.shipCode)}`);
   meta.push(`الحالة: ${esc(statusText)}`);
   if(inv.notes && String(inv.notes).trim()) meta.push(`ملاحظة: ${esc(String(inv.notes).trim())}`);
   // العربون والباقي عند الاستلام (لو الفاتورة فيها دفعة مقدمة)
@@ -2542,7 +2599,7 @@ function closeSidebar(){
 function clearPendingFormState(){
   if(editingPendingId && !confirmingStoreOrderId){
     // خرج من تعديل فاتورة بدون حفظ: نفضّوا النموذج، باش «حفظ» بعدين ما يعملش نسخة جديدة من الفاتورة
-    pdDraftItems = []; pdDraftDate = null; pdDraftCityGroup = "tripoli"; pdDraftPhone1 = ""; pdDraftPhone2 = ""; pdDraftZone = ""; pdDraftDeliveryPrice = ""; pdDraftOtherCityName = ""; pdDraftOtherZone = ""; pdDraftCity = ""; pdDraftNotes = ""; pdDraftChooseColor = false; pdDraftChatName = "";
+    pdDraftItems = []; pdDraftDate = null; pdDraftCityGroup = "tripoli"; pdDraftPhone1 = ""; pdDraftPhone2 = ""; pdDraftZone = ""; pdDraftDeliveryPrice = ""; pdDraftOtherCityName = ""; pdDraftOtherZone = ""; pdDraftCity = ""; pdDraftNotes = ""; pdDraftChooseColor = false; pdDraftChatName = ""; pdDraftShipCode = "";
   }
   assigningInvoiceId = null;
   manualSettleInvoiceId = null;
@@ -4070,7 +4127,7 @@ function renderSalesPage(){
       ${buildTable(tripoliRecords.slice(0, listLimit.sales))}${moreBtnHtml('sales', tripoliRecords.length)}
     </div>
     <div class="section">
-      <div class="section-title">🌍 فواتير مدن أخرى (${otherRecords.length})</div>
+      <div class="section-title">🚚 فواتير شركات التوصيل (${otherRecords.length})</div>
       ${buildTable(otherRecords.slice(0, listLimit.sales))}${moreBtnHtml('sales', otherRecords.length)}
     </div>
   `;
@@ -4111,6 +4168,8 @@ async function savePendingInvoice(){
   const chEl = document.getElementById("pd_channel"), cnEl = document.getElementById("pd_chatName");
   const channel = chEl ? chEl.value : pdDraftChannel;
   const chatName = (cnEl ? cnEl.value : pdDraftChatName).trim();
+  const scEl = document.getElementById("pd_shipCode");
+  const shipCode = String(scEl ? scEl.value : (pdDraftShipCode||"")).trim();
   if(channel){ try{ localStorage.setItem("bh_last_channel", channel); }catch(e){} }
 
   if(editingPendingId){
@@ -4128,7 +4187,7 @@ async function savePendingInvoice(){
         });
       }
       inv.date = date; inv.phone1 = phone1; inv.phone2 = phone2; inv.city = city; inv.notes = notes; inv.chooseColor = chooseColor;
-      inv.channel = channel; inv.chatName = chatName;
+      inv.channel = channel; inv.chatName = chatName; if(inv.cityGroup==="other") inv.shipCode = shipCode;
       inv.zone = zone; inv.deliveryPrice = deliveryPrice; inv.otherCityName = otherCityName; inv.otherZone = otherZone;
       inv.items = pdDraftItems.map(it=>Object.assign({}, it, {soldQty:null}));
       inv.totalAmount = pdDraftTotal();
@@ -4169,7 +4228,7 @@ async function savePendingInvoice(){
     const invoice = {
       id:"pdinv_"+Math.random().toString(36).slice(2), number, cityGroup,
       date, phone1, phone2, city, notes, chooseColor, zone, deliveryPrice, otherCityName, otherZone, deliveryAccountAssigned: null,
-      channel, chatName,
+      channel, chatName, shipCode: cityGroup==="other" ? shipCode : "",
       courierType: null, courierName: "", deliveryStage: "pending", courierResolution: null, courierReturnedFlag: false, courierReturnFeeNote: "", cancelledDate: null, nonReceiptReason: "",
       items,
       totalAmount: pdDraftTotal(),
@@ -4191,7 +4250,7 @@ async function savePendingInvoice(){
     );
   }
   pdDraftItems = [];
-  pdDraftDate = null; pdDraftCityGroup = "tripoli"; pdDraftPhone1 = ""; pdDraftPhone2 = ""; pdDraftZone = ""; pdDraftDeliveryPrice = ""; pdDraftOtherCityName = ""; pdDraftOtherZone = ""; pdDraftCity = ""; pdDraftNotes = ""; pdDraftChooseColor = false; pdDraftChatName = "";
+  pdDraftDate = null; pdDraftCityGroup = "tripoli"; pdDraftPhone1 = ""; pdDraftPhone2 = ""; pdDraftZone = ""; pdDraftDeliveryPrice = ""; pdDraftOtherCityName = ""; pdDraftOtherZone = ""; pdDraftCity = ""; pdDraftNotes = ""; pdDraftChooseColor = false; pdDraftChatName = ""; pdDraftShipCode = "";
   saveState(); render();
 }
 function editPendingInvoice(id){
@@ -4201,14 +4260,14 @@ function editPendingInvoice(id){
   pdDraftItems = inv.items.map(it=>({catId:it.catId, catName:it.catName, color:it.color, price:it.price, qty:it.qty, total: Math.round((it.price||0)*(it.qty||0)*100)/100}));
   pdDraftDate = inv.date; pdDraftCityGroup = inv.cityGroup; pdDraftPhone1 = inv.phone1||""; pdDraftPhone2 = inv.phone2||"";
   if(currentView!=="pending") currentView = "pending"; // نموذج التعديل في صفحة «فواتير مبدئية»
-  pdDraftZone = ""; pdDraftDeliveryPrice = inv.deliveryPrice||""; pdDraftOtherCityName = inv.otherCityName||""; pdDraftOtherZone = ""; pdDraftCity = invoiceFullAddress(inv); pdDraftNotes = inv.notes; pdDraftChooseColor = !!inv.chooseColor; pdDraftChannel = inv.channel||""; pdDraftChatName = inv.chatName||"";
+  pdDraftZone = ""; pdDraftDeliveryPrice = inv.deliveryPrice||""; pdDraftOtherCityName = inv.otherCityName||""; pdDraftOtherZone = ""; pdDraftCity = invoiceFullAddress(inv); pdDraftNotes = inv.notes; pdDraftChooseColor = !!inv.chooseColor; pdDraftChannel = inv.channel||""; pdDraftChatName = inv.chatName||""; pdDraftShipCode = inv.shipCode||"";
   render();
 }
 function cancelEditPending(){
   const wasStore = !!confirmingStoreOrderId;
   editingPendingId = null; pdDraftItems = []; confirmingStoreOrderId = null;
   if(wasStore){ currentView = "storeOrders"; }
-  pdDraftDate = null; pdDraftCityGroup = "tripoli"; pdDraftPhone1 = ""; pdDraftPhone2 = ""; pdDraftZone = ""; pdDraftDeliveryPrice = ""; pdDraftOtherCityName = ""; pdDraftOtherZone = ""; pdDraftCity = ""; pdDraftNotes = ""; pdDraftChooseColor = false; pdDraftChatName = "";
+  pdDraftDate = null; pdDraftCityGroup = "tripoli"; pdDraftPhone1 = ""; pdDraftPhone2 = ""; pdDraftZone = ""; pdDraftDeliveryPrice = ""; pdDraftOtherCityName = ""; pdDraftOtherZone = ""; pdDraftCity = ""; pdDraftNotes = ""; pdDraftChooseColor = false; pdDraftChatName = ""; pdDraftShipCode = "";
   render();
 }
 async function deletePendingInvoice(id){
@@ -4902,7 +4961,7 @@ function renderPendingPage(){
 
   const pendingList = state.pendingInvoices.filter(i=>(i.status==="pending"||i.status==="shortage") && i.deliveryStage==="pending").filter(invMatchesSearch).slice().sort(invNewestFirst);
 
-  const buildPendingRows = (list) => list.map(inv=>{
+  const buildPendingRows = (list) => list.map((inv, idx)=>{
     const qty = inv.items.reduce((s,it)=>s+(Number(it.qty)||0),0);
     const loc = invoiceLocationLabels(inv);
     const check = inv.status==="shortage" ? checkPendingStockAvailability(inv.items) : null;
@@ -4914,12 +4973,13 @@ function renderPendingPage(){
     const actionBtn = inv.status==="shortage"
       ? `<button class="btn gold" onclick="startResolvePending('${inv.id}')">🔄 تحقق من التوفر</button>`
       : `<button class="btn gold viewer-safe" onclick="startAssignCourier('${inv.id}')">🚚 تحويل للتوصيل</button>`;
-    return `
-    <tr style="${inv.status==='shortage'?'background:var(--danger-soft);':''}"><td><span class="invoice-badge">${cityGroupLabel(inv.cityGroup)} #${inv.number}</span>${chatCellHtml(inv)}</td><td>${fmtDate(inv.date)}</td><td>${phonesCellHtml(inv)}</td>
+    return collapsibleInvRow(inv, idx, 10, `
+    <tr style="${inv.status==='shortage'?'background:var(--danger-soft);':''}"><td><span class="invoice-badge">${cityGroupLabel(inv.cityGroup)} #${inv.number}</span>${chatCellHtml(inv)}${shipCodeHtml(inv)}</td><td>${fmtDate(inv.date)}</td><td>${phonesCellHtml(inv)}</td>
       <td>${esc(loc.city)}</td><td>${esc(loc.address)}</td>
       <td>${fmtNum(qty)}</td><td>${fmt(inv.totalAmount)}${prepaidCellHtml(inv)}</td><td>${statusTag(inv.status)}</td>
       <td><details><summary>عرض (${inv.items.length})</summary><ul>${itemsHtml}</ul></details></td>
-      <td style="display:flex;gap:6px;flex-wrap:wrap;">${actionBtn}<button class="btn ghost" onclick="startPrepayment('${inv.id}')">💳 دفعة مقدمة</button><button class="btn ghost viewer-safe" onclick="editPendingInvoice('${inv.id}')">✎ تعديل</button><button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost viewer-safe" onclick="openStickerForInvoice('${inv.id}')">🏷 طباعة ستيكر</button><button class="btn ghost viewer-safe" onclick="deletePendingInvoice('${inv.id}')">حذف</button></td></tr>`;
+      <td style="display:flex;gap:6px;flex-wrap:wrap;">${actionBtn}<button class="btn ghost" onclick="startPrepayment('${inv.id}')">💳 دفعة مقدمة</button><button class="btn ghost viewer-safe" onclick="editPendingInvoice('${inv.id}')">✎ تعديل</button><button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost viewer-safe" onclick="openStickerForInvoice('${inv.id}')">🏷 طباعة ستيكر</button><button class="btn ghost viewer-safe" onclick="deletePendingInvoice('${inv.id}')">حذف</button></td></tr>`,
+      { style: inv.status==='shortage'?'background:var(--danger-soft);':'', extra: inv.status==='shortage'?'<span style="color:var(--danger);font-weight:700;">⚠ نواقص</span> ':'', right: fmt(inv.totalAmount) });
   }).join("") || `<tr><td colspan="10" class="empty-row">لا توجد فواتير معلقة في هذا التصنيف</td></tr>`;
   const pendingRowsTripoli = buildPendingRows(pendingList.filter(i=>i.cityGroup==="tripoli"));
   const pendingRowsOther = buildPendingRows(pendingList.filter(i=>i.cityGroup==="other"));
@@ -4948,7 +5008,7 @@ function renderPendingPage(){
         <div class="field"><label>التصنيف</label>
           <select id="pd_cityGroup" ${editingPendingId?'disabled':''} onchange="onPdCityGroupChange(this.value)">
             <option value="tripoli" ${pdDraftCityGroup==='tripoli'?'selected':''}>طرابلس</option>
-            <option value="other" ${pdDraftCityGroup==='other'?'selected':''}>مدن أخرى</option>
+            <option value="other" ${pdDraftCityGroup==='other'?'selected':''}>شركات التوصيل</option>
           </select>
         </div>
       </div>
@@ -4965,7 +5025,8 @@ function renderPendingPage(){
       </div>` : ""}
       <div class="form-row">
         ${pdDraftCityGroup==="other" ? `
-        <div class="field"><label>المدينة</label><input type="text" id="pd_otherCityName" value="${esc(pdDraftOtherCityName)}" oninput="pdDraftOtherCityName=this.value" onchange="pdDraftOtherCityName=this.value" placeholder="اسم المدينة"></div>` : ""}
+        <div class="field"><label>المدينة</label><input type="text" id="pd_otherCityName" value="${esc(pdDraftOtherCityName)}" oninput="pdDraftOtherCityName=this.value" onchange="pdDraftOtherCityName=this.value" placeholder="اسم المدينة"></div>
+        <div class="field"><label>📦 كود الشحنة (اختياري، تقدر تزيده بعدين)</label><input type="text" id="pd_shipCode" value="${esc(pdDraftShipCode)}" oninput="pdDraftShipCode=this.value" onchange="pdDraftShipCode=this.value" placeholder="من تطبيق شركة التوصيل"></div>` : ""}
         <div class="field"><label>العنوان</label><input type="text" id="pd_city" value="${esc(pdDraftCity)}" oninput="pdDraftCity=this.value" onchange="pdDraftCity=this.value" placeholder="المنطقة - باقي العنوان (اختياري)"></div>
         <div class="field"><label>ملاحظات</label><input type="text" id="pd_notes" value="${esc(pdDraftNotes)}" oninput="pdDraftNotes=this.value" onchange="pdDraftNotes=this.value" placeholder="اختياري"></div>
         <div class="field" style="grid-column:1/-1;"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="checkbox" id="pd_chooseColor" ${pdDraftChooseColor?"checked":""} onchange="pdDraftChooseColor=this.checked" style="width:auto;margin:0;"> الزبونة طالبة تختار بين أكثر من شاربة (تبان ملاحظة الاختيار باللون في الفاتورة)</label></div>
@@ -5003,7 +5064,7 @@ function renderPendingPage(){
       </div>
     </div>
     <div class="section">
-      <div class="section-title">🌍 الفواتير المعلقة — مدن أخرى (${pendingList.filter(i=>i.cityGroup==="other").length})</div>
+      <div class="section-title">🚚 الفواتير المعلقة — شركات التوصيل (${pendingList.filter(i=>i.cityGroup==="other").length})</div>
       <div class="table-wrap" style="max-height:420px;">
         <table><thead><tr><th>الفاتورة</th><th>التاريخ</th><th>الهاتف</th><th>المدينة</th><th>العنوان</th><th>عدد القطع</th><th>الإجمالي</th><th>الحالة</th><th>الأصناف</th><th></th></tr></thead>
         <tbody>${pendingRowsOther}</tbody></table>
@@ -5011,6 +5072,44 @@ function renderPendingPage(){
     </div>
     <datalist id="globalColorList">${colorDatalistOptions()}</datalist>
   `;
+}
+/* كود الشحنة: لفواتير شركات التوصيل، مش إجباري، يتزاد ولا يتعدّل في أي وقت */
+function isShipCodeInvoice(inv){ return !!inv && (inv.cityGroup==="other" || inv.courierType==="company"); }
+function shipCodeHtml(inv){
+  if(!isShipCodeInvoice(inv) || !inv.shipCode) return "";
+  return `<div style="font-size:11.5px;margin-top:3px;">📦 كود الشحنة: <b>${esc(inv.shipCode)}</b></div>`;
+}
+function shipCodeMissingTag(inv){
+  return (isShipCodeInvoice(inv) && !String(inv.shipCode||"").trim()) ? `<span class="tag" style="background:#FFF3D6;color:#8A5A00;">📦 بدون كود شحنة</span> ` : "";
+}
+async function editShipCode(id){
+  if(currentRole==="viewer"){ alert("وضع المشاهدة فقط لا يسمح بهذا الإجراء."); return; }
+  const inv = state.pendingInvoices.find(i=>i.id===id);
+  if(!inv) return;
+  const v = prompt(`كود الشحنة للفاتورة #${inv.number} (من تطبيق شركة التوصيل):`, inv.shipCode||"");
+  if(v===null) return;
+  inv.shipCode = v.trim();
+  logActivity(`كود الشحنة للفاتورة #${inv.number}: ${inv.shipCode||"انمسح"}`);
+  await saveState();
+  render();
+  showToast(inv.shipCode ? "تم حفظ كود الشحنة ✅" : "تم مسح كود الشحنة");
+}
+/* الفواتير تطلع مسكّرة (سطر قصير) وتنفتح بضغطة، كيف بوابة المندوبين — وحدة بس مفتوحة في المرة */
+let adminExpandedInv = null;
+function toggleAdminInv(id){ adminExpandedInv = adminExpandedInv===id ? null : id; render(); }
+function invCollapsedSummary(inv, idx, extra){
+  const loc = invoiceLocationLabels(inv);
+  const place = [loc.city, loc.address].filter(x=>x && x!=="-").join(" - ") || "-";
+  return `<b>${idx+1}.</b> <span class="invoice-badge">${cityGroupLabel(inv.cityGroup)} #${inv.number}</span> ${extra||""}<span style="color:var(--muted);">📍 ${esc(place)}</span>`;
+}
+// يرجّع سطر مسكّر، ولا (لو مفتوحة) سطر «إخفاء» + السطر الكامل
+function collapsibleInvRow(inv, idx, colspan, fullRowHtml, opts){
+  opts = opts || {};
+  const style = opts.style || "";
+  if(adminExpandedInv !== inv.id){
+    return `<tr class="inv-collapsed" style="cursor:pointer;${style}" onclick="toggleAdminInv('${inv.id}')"><td colspan="${colspan}" style="white-space:normal;line-height:1.9;">${invCollapsedSummary(inv, idx, opts.extra)} <span style="float:left;color:var(--muted);">${opts.right||""} ▼</span></td></tr>`;
+  }
+  return `<tr style="cursor:pointer;background:var(--wine-soft);" onclick="toggleAdminInv('${inv.id}')"><td colspan="${colspan}" style="white-space:normal;">${invCollapsedSummary(inv, idx, opts.extra)} <span style="float:left;font-weight:700;">▲ إخفاء</span></td></tr>${fullRowHtml}`;
 }
 /* يجمع الطلبيات حسب اسم المندوب/الشركة: كل اسم وتحته طلبياته */
 function groupInvoicesByCourier(list){
@@ -5038,23 +5137,24 @@ function renderInDeliveryPage(){
 
   const inDeliveryList = state.pendingInvoices.filter(i=>(i.status==="pending"||i.status==="shortage") && i.deliveryStage==="in_delivery").filter(invMatchesSearch).slice().sort(invNewestFirst);
 
-  const buildRows = (list, showCourierName) => list.map(inv=>{
+  const buildRows = (list, showCourierName) => list.map((inv, idx)=>{
     const qty = inv.items.reduce((s,it)=>s+(Number(it.qty)||0),0);
     const loc = invoiceLocationLabels(inv);
     const nonReceipt = !!inv.nonReceiptReason;
     const nameCell = showCourierName ? `<td>${esc(inv.courierName||"-")}</td>` : "";
     const returnBadge = nonReceipt ? `<div style="color:var(--danger);font-weight:800;font-size:11.5px;margin-bottom:4px;">🔴 عدم استلام الزبون — ${esc(inv.nonReceiptReason)}</div>` : "";
-    const prepayBtn = `<button class="btn ghost" onclick="startPrepayment('${inv.id}')">💳 دفعة مقدمة</button>`;
+    const prepayBtn = `<button class="btn ghost" onclick="startPrepayment('${inv.id}')">💳 دفعة مقدمة</button>` + (isShipCodeInvoice(inv) ? `<button class="btn ghost" onclick="editShipCode('${inv.id}')">📦 ${inv.shipCode?"تعديل كود الشحنة":"زيد كود الشحنة"}</button>` : "");
     const actionButtons = prepayBtn + (nonReceipt
       ? `<button class="btn gold viewer-safe" onclick="revertNonReceipt('${inv.id}')">↩ عودة إلى قيد التسليم</button><button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost viewer-safe" onclick="openStickerForInvoice('${inv.id}')">🏷 طباعة ستيكر</button><button class="btn ghost" onclick="cancelOrder('${inv.id}')" style="color:var(--danger);border-color:var(--danger);">❌ إلغاء الطلبية</button>`
       : (inv.courierType==="rep"
         ? `<button class="btn gold viewer-safe" onclick="startCourierManualSettle('${inv.id}')">📝 تسجيل التسليم يدوياً</button><button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost viewer-safe" onclick="openStickerForInvoice('${inv.id}')">🏷 طباعة ستيكر</button><button class="btn ghost" onclick="undoAssignCourier('${inv.id}')">↩ إلغاء التحويل</button><button class="btn ghost" onclick="cancelOrder('${inv.id}')" style="color:var(--danger);border-color:var(--danger);">❌ إلغاء الطلبية</button>`
         : `<button class="btn gold viewer-safe" onclick="startResolvePending('${inv.id}')">✅ تسوية</button><button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost viewer-safe" onclick="openStickerForInvoice('${inv.id}')">🏷 طباعة ستيكر</button><button class="btn ghost" onclick="undoAssignCourier('${inv.id}')">↩ إلغاء التحويل</button><button class="btn ghost" onclick="cancelOrder('${inv.id}')" style="color:var(--danger);border-color:var(--danger);">❌ إلغاء الطلبية</button>`));
-    return `
-    <tr style="${nonReceipt?statusColorStyle('red'):''}"><td><span class="invoice-badge">${cityGroupLabel(inv.cityGroup)} #${inv.number}</span>${chatCellHtml(inv)}</td><td>${fmtDate(inv.date)}</td><td>${phonesCellHtml(inv)}</td>
+    return collapsibleInvRow(inv, idx, showCourierName?9:8, `
+    <tr style="${nonReceipt?statusColorStyle('red'):''}"><td><span class="invoice-badge">${cityGroupLabel(inv.cityGroup)} #${inv.number}</span>${chatCellHtml(inv)}${shipCodeHtml(inv)}${shipCodeMissingTag(inv)}</td><td>${fmtDate(inv.date)}</td><td>${phonesCellHtml(inv)}</td>
       ${nameCell}<td>${esc(loc.city)}</td><td>${esc(loc.address)}</td>
       <td>${fmtNum(qty)}</td><td>${fmt(inv.totalAmount)}${prepaidCellHtml(inv)}</td>
-      <td style="display:flex;flex-direction:column;align-items:flex-start;gap:6px;">${returnBadge}<div style="display:flex;gap:6px;flex-wrap:wrap;">${actionButtons}</div></td></tr>`;
+      <td style="display:flex;flex-direction:column;align-items:flex-start;gap:6px;">${returnBadge}<div style="display:flex;gap:6px;flex-wrap:wrap;">${actionButtons}</div></td></tr>`,
+      { style: nonReceipt?statusColorStyle('red'):'', extra: (nonReceipt?'<span style="color:var(--danger);font-weight:700;">🔴 لم يستلم</span> ':'') + shipCodeMissingTag(inv), right: fmt(inv.totalAmount) });
   }).join("") || `<tr><td colspan="10" class="empty-row">لا توجد طلبيات في هذا التصنيف</td></tr>`;
 
   const tableHead = `<tr><th>الفاتورة</th><th>التاريخ</th><th>الهاتف</th><th>المدينة</th><th>العنوان</th><th>عدد القطع</th><th>الإجمالي</th><th></th></tr>`;
@@ -5072,18 +5172,22 @@ function renderInDeliveryPage(){
       </details>
       <div class="section-hint">محوَّلة لصاحب المتجر أو مندوب/شركة توصيل، بانتظار تسليمها للزبون (عبر رابط المندوب أو تسجيل يدوي)</div>
       <button class="btn secondary viewer-safe" onclick="syncCourierSettlements(); catchUpCourierReturns();">🔄 تحديث من المندوبين</button>
+      ${stickersBulkBtn(inDeliveryList, "طباعة كل الستيكرات")}
     </div>
     <div class="section">
       <div class="section-title">🏪 صاحب المتجر بهاء (${ownerList.length})</div>
+      ${stickersBulkBtn(ownerList, "ستيكرات صاحب المتجر")}
       <div class="table-wrap" style="max-height:420px;"><table><thead>${tableHead}</thead><tbody>${buildRows(ownerList, false)}</tbody></table></div>
     </div>
     <div class="section">
-      <div class="section-title">🚛 شركات التوصيل (${companyList.length})</div>
-      ${renderCourierGroups(companyList, "🚛", "لا توجد طلبيات قيد التوصيل لدى شركات التوصيل", tableHead, buildRows)}
+      <div class="section-title">🚴 المندوبون (${repList.length})</div>
+      ${stickersBulkBtn(repList, "ستيكرات المندوبين")}
+      ${renderCourierGroups(repList, "🚴", "لا توجد طلبيات قيد التوصيل لدى المندوبين", tableHead, buildRows)}
     </div>
     <div class="section">
-      <div class="section-title">🚴 المندوبون (${repList.length})</div>
-      ${renderCourierGroups(repList, "🚴", "لا توجد طلبيات قيد التوصيل لدى المندوبين", tableHead, buildRows)}
+      <div class="section-title">🚛 شركات التوصيل (${companyList.length})</div>
+      ${stickersBulkBtn(companyList, "ستيكرات شركات التوصيل")}
+      ${renderCourierGroups(companyList, "🚛", "لا توجد طلبيات قيد التوصيل لدى شركات التوصيل", tableHead, buildRows)}
     </div>
   `;
 }
@@ -5094,7 +5198,7 @@ function renderDeliveredPage(){
 
   const deliveredList = state.pendingInvoices.filter(i=>(i.status==="pending"||i.status==="shortage") && i.deliveryStage==="delivered").filter(invMatchesSearch).slice().sort(invNewestFirst);
 
-  const buildRows = (list, showCourierName) => list.map(inv=>{
+  const buildRows = (list, showCourierName) => list.map((inv, idx)=>{
     const cr = inv.courierResolution;
     const loc = invoiceLocationLabels(inv);
     const soldQty = cr ? cr.items.reduce((s,it)=>s+(Number(it.soldQty)||0),0) : 0;
@@ -5108,11 +5212,12 @@ function renderDeliveredPage(){
       </div>
       <button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost viewer-safe" onclick="openStickerForInvoice('${inv.id}')">🏷 طباعة ستيكر</button>
       <button class="btn ghost" onclick="cancelOrder('${inv.id}')" style="color:var(--danger);border-color:var(--danger);">❌ إلغاء الطلبية</button>`;
-    return `
-    <tr style="${statusColorStyle(color)}"><td><span class="invoice-badge">${cityGroupLabel(inv.cityGroup)} #${inv.number}</span> ${statusBadge}${chatCellHtml(inv)}</td><td>${fmtDate(inv.date)}</td>
+    return collapsibleInvRow(inv, idx, showCourierName?10:9, `
+    <tr style="${statusColorStyle(color)}"><td><span class="invoice-badge">${cityGroupLabel(inv.cityGroup)} #${inv.number}</span> ${statusBadge}${chatCellHtml(inv)}${shipCodeHtml(inv)}</td><td>${fmtDate(inv.date)}</td>
       ${nameCell}<td>${esc(loc.city)}</td><td>${esc(loc.address)}</td>
       <td>${fmtNum(soldQty)}</td><td>${fmt(cr ? cr.items.reduce((s,it)=>s+(it.price*it.soldQty),0) : 0)}</td><td>${cr ? esc(paymentsSummary(cr.payments)) : "-"}</td><td>${cr ? fmt(cr.deliveryPriceFinal||0) : "-"}</td>
-      <td style="display:flex;gap:6px;flex-wrap:wrap;align-items:flex-start;">${actionButtons}</td></tr>`;
+      <td style="display:flex;gap:6px;flex-wrap:wrap;align-items:flex-start;">${actionButtons}</td></tr>`,
+      { style: statusColorStyle(color), extra: statusBadge ? statusBadge+" " : "", right: fmt(cr ? cr.items.reduce((s,it)=>s+(it.price*it.soldQty),0) : 0) });
   }).join("") || `<tr><td colspan="11" class="empty-row">لا توجد طلبيات في هذا التصنيف</td></tr>`;
 
   const tableHeadNoName = `<tr><th>الفاتورة</th><th>التاريخ</th><th>المدينة</th><th>العنوان</th><th>عدد القطع المُباعة</th><th>المبلغ</th><th>طريقة الدفع</th><th>قيمة التوصيل</th><th></th></tr>`;
@@ -6365,7 +6470,7 @@ function confirmStoreOrder(orderId){
        : state.deliveryZones.slice().sort((a,b)=>(b.name||"").length-(a.name||"").length).find(z=>z.name && norm(fullAddr).indexOf(norm(z.name))===0));
   pdDraftZone = ""; pdDraftDeliveryPrice = zoneMatch ? zoneMatch.price : "";
   pdDraftOtherCityName = cityGroup==="other" ? (od.otherCityName||"") : ""; pdDraftOtherZone = "";
-  pdDraftCity = fullAddr; pdDraftChannel = "store"; pdDraftChatName = "";
+  pdDraftCity = fullAddr; pdDraftChannel = "store"; pdDraftChatName = ""; pdDraftShipCode = "";
   pdDraftNotes = "طلب من المتجر الإلكتروني" + (od.notes ? " — " + od.notes : "");
   currentView = "pending"; clearPendingFormState(); closeSidebar(); render();
   try{ window.scrollTo(0,0); }catch(e){}
@@ -6430,11 +6535,11 @@ function renderStoreOrdersPage(){
   if(!supabaseClient) return `<div class="section"><div class="section-title">⚠ غير متصل بقاعدة البيانات السحابية</div><div class="section-hint">طلبات المتجر تحتاج الاتصال بـ Supabase من صفحة الحسابات.</div></div>`;
   const list = customerOrdersCache.filter(o=>o.status==="new").slice().sort((a,b)=> new Date(b.created_at)-new Date(a.created_at));
   const active = list;
-  const card = (o)=>{
+  const card = (o, idx)=>{
     const od = o.order_data || {};
     const items = od.items||[];
     const total = od.total!==undefined ? Number(od.total) : items.reduce((s,it)=>s+(Number(it.price)||0)*(Number(it.qty)||0),0);
-    const place = od.cityGroup==="tripoli" ? ("طرابلس" + (od.zone?" — "+od.zone:"")) : ((od.otherCityName||"مدن أخرى") + (od.otherZone?" — "+od.otherZone:""));
+    const place = od.cityGroup==="tripoli" ? ("طرابلس" + (od.zone?" — "+od.zone:"")) : ((od.otherCityName||"شركات التوصيل") + (od.otherZone?" — "+od.otherZone:""));
     const itemsHtml = items.map(it=>{
       const cat = state.categories.find(c=>c.id===it.catId);
       let warn = "";
@@ -6442,7 +6547,14 @@ function renderStoreOrdersPage(){
       return `<li>${esc(cat?catFullLabel(cat):(it.catName||"-"))}${it.color?" — <b>"+esc(it.color)+"</b>":""} × ${fmtNum(it.qty)} <span style="color:var(--muted);">(${fmt(it.price)})</span>${warn}</li>`;
     }).join("");
     const status = `<span class="tag" style="background:#FFF3D6;color:#8A5A00;">🔒 محجوز لين تأكد أو ترفض</span>`;
+    const addrShort = [od.cityGroup==="tripoli" ? "طرابلس" : (od.otherCityName||""), invoiceFullAddress({cityGroup: od.cityGroup, zone: od.zone, otherZone: od.otherZone, city: od.city})].filter(Boolean).join(" - ");
+    if(adminExpandedInv !== o.id){
+      return `<div class="store-order-card ${o.seen_at?'':'unseen'}" style="cursor:pointer;padding:10px 12px;" onclick="toggleAdminInv('${o.id}')">
+        <b>${idx+1}.</b> <b>${esc(od.phone1||"-")}</b> ${o.seen_at?"":'<span class="tag" style="background:#D93636;color:#fff;">جديد</span>'} <span style="color:var(--muted);">📍 ${esc(addrShort||"-")}</span>
+        <span style="float:left;"><b>${fmt(total)}</b> ▼</span></div>`;
+    }
     return `<div class="store-order-card ${o.seen_at?'':'unseen'}">
+      <div style="text-align:left;cursor:pointer;font-weight:700;font-size:12px;margin-bottom:4px;" onclick="toggleAdminInv('${o.id}')">▲ إخفاء</div>
       <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center;">
         <div><b>${esc(od.phone1||"-")}</b>${od.phone2?" / "+esc(od.phone2):""} ${o.seen_at?"":'<span class="tag" style="background:#D93636;color:#fff;">جديد</span>'}</div>
         <div style="font-size:12px;color:var(--muted);">${fmtDateTime(o.created_at)}</div>
@@ -6479,7 +6591,7 @@ function renderStoreOrdersPage(){
       <div class="section-title">🔒 طلبات بانتظار التأكيد (${active.length})</div>
       <div class="section-hint">كميات هذه الطلبات مخصومة من المتجر ومحجوزة في المنظومة. <b>تأكيد</b> يفتح فورم الفاتورة المبدئية معبّأ (أضف سعر التوصيل ثم احفظ)، و<b>رفض</b> يرجع الكمية للمتجر فوراً. الطلب يقعد محجوز بدون مدة لين تأكده أو ترفضه.</div>
       <button class="btn secondary viewer-safe" onclick="refreshCustomerOrders()">🔄 تحديث</button>
-      <div style="margin-top:12px;">${active.map(card).join("") || '<div class="empty-row" style="padding:14px;">لا توجد طلبات بانتظار التأكيد</div>'}</div>
+      <div style="margin-top:12px;">${active.map((o,i)=>card(o,i)).join("") || '<div class="empty-row" style="padding:14px;">لا توجد طلبات بانتظار التأكيد</div>'}</div>
     </div>
     ${settingsHtml}`;
 }
