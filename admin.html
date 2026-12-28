@@ -2008,7 +2008,8 @@ function drawInvoiceStickerCanvas(inv){
     if(code){ let z = Math.round(80*f); while(z>26 && wOf(code, z) > width) z -= 2; rows.push({t:code, z}); }
     let hz = Math.round((code?44:52)*f); while(hz>22 && wOf(head, hz) > width) hz -= 2; rows.push({t:head, z:hz});
     if(rest){
-      const rz = Math.round((code?36:44)*f);
+      // المنطقة (السطر التاني) بنفس حجم سطر المدينة، باش ما تطلعش باهتة
+      let rz = hz; ctx.font = F(rz); if(stickerWrapLines(ctx, rest, width, 3).length > (code ? 1 : 2)) rz = Math.round(hz*0.85);
       ctx.font = F(rz);
       const lines = stickerWrapLines(ctx, rest, width, code ? 1 : 2);
       lines.forEach(l=>rows.push({t:l, z:rz}));
