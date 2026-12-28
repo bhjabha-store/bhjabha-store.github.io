@@ -1953,9 +1953,21 @@ function drawInvoiceStickerCanvas(inv){
   const pad = 32, top = 22, bottom = STICKER_H - 22, right = STICKER_W - pad, width = right - pad;
   ctx.direction = "rtl"; ctx.textAlign = "right"; ctx.textBaseline = "alphabetic";
 
+  // شركات التوصيل: «فاتورة رقم» صغيرة في أول سطر على اليمين، فوق «متجر بحجابها». طرابلس: رقم الفاتورة كبير تحت
+  const isCompany = inv.cityGroup==="other";
+  const label = "فاتورة رقم";
+  const num = String(inv.number);
+  const T = isCompany ? top + 38 : top;
+  if(isCompany){
+    const ls0 = 30, lw0 = wOf(label + " ", ls0);
+    ctx.font = F(ls0); heavy(label, right, top + 24);
+    ctx.font = F(34); ctx.direction = "ltr"; ctx.textAlign = "right";
+    heavy(num, right - lw0, top + 24);
+    ctx.direction = "rtl";
+  }
   // فوق: لوقو كبير + «متجر بحجابها» بأكبر حجم يدخل
   const title = "متجر بحجابها";
-  const logoSize = 142, gap = 6;
+  const logoSize = isCompany ? 134 : 142, gap = 2;
   let ts = 72; while(ts>32 && wOf(title, ts) > width - logoSize - gap) ts -= 2;
   const tw = wOf(title, ts);
   const logo = stickerLogoImage();
@@ -1968,21 +1980,17 @@ function drawInvoiceStickerCanvas(inv){
     const li = lx.getImageData(0,0,logoSize,logoSize), ld = li.data;
     for(let i=0;i<ld.length;i+=4){ const v = (ld[i]*0.3 + ld[i+1]*0.59 + ld[i+2]*0.11) < 170 ? 0 : 255; ld[i]=ld[i+1]=ld[i+2]=v; ld[i+3]=255; }
     lx.putImageData(li,0,0);
-    ctx.drawImage(lc, Math.max(pad, right - tw - gap - logoSize), top - 8);
+    ctx.drawImage(lc, Math.max(pad, right - tw - gap - logoSize), T - 8);
   }
   ctx.font = F(ts);
-  heavy(title, right, top - 8 + logoSize/2 + ts*0.36);
-  const lineY = top - 8 + logoSize + 4;
+  heavy(title, right, T - 8 + logoSize/2 + ts*0.36);
+  const lineY = T - 8 + logoSize + 4;
   // الخط تحت الاسم أسود وتخين (6 = 3 نقاط في الطابعة)
   ctx.fillRect(pad, lineY - 3, width, 6);
 
-  // تحت: «فاتورة رقم» والرقم كبير
-  const label = "فاتورة رقم";
-  const num = String(inv.number);
-  // شركات التوصيل: رقم الفاتورة صغير، وكود الشحنة هو الكبير. طرابلس: رقم الفاتورة كبير
-  const isCompany = inv.cityGroup==="other";
-  const ls = isCompany ? 30 : 36, labelW = wOf(label + " ", ls);
-  let ns = isCompany ? 40 : 92; while(ns>40 && wOf(num, ns) > width - labelW) ns -= 2;
+  // تحت (طرابلس بس): «فاتورة رقم» والرقم كبير
+  const ls = 36, labelW = wOf(label + " ", ls);
+  let ns = 92; while(ns>40 && wOf(num, ns) > width - labelW) ns -= 2;
 
   // النص في النص: كود الشحنة (شركات التوصيل)، المدينة والمنطقة، وباقي العنوان — بأكبر حجم يعبّي المساحة
   const code = inv.cityGroup==="other" ? (String(inv.shipCode||"").trim() || String(inv.phone1||"").trim()) : "";
@@ -2009,7 +2017,7 @@ function drawInvoiceStickerCanvas(inv){
     return {rows, h};
   };
   const numBase = bottom - 4;
-  const numTop = numBase - ns*0.74;
+  const numTop = isCompany ? bottom + 6 : numBase - ns*0.74;
   const avail = numTop - 10 - (lineY + 6);
   let f = 1.0, p = plan(f);
   while(f > 0.55 && p.h > avail){ f -= 0.05; p = plan(f); }
@@ -2018,12 +2026,14 @@ function drawInvoiceStickerCanvas(inv){
   let y = lineY + 6 + Math.max(0, (avail - p.h)/2);
   p.rows.forEach(r=>{ y += Math.round(r.z*1.18); ctx.font = F(r.z); heavy(r.t, right, y - Math.round(r.z*0.22)); });
 
-  ctx.font = F(ls);
-  heavy(label, right, numBase);
-  ctx.font = F(ns);
-  ctx.direction = "ltr"; ctx.textAlign = "right";
-  heavy(num, right - labelW, numBase);
-  ctx.direction = "rtl";
+  if(!isCompany){
+    ctx.font = F(ls);
+    heavy(label, right, numBase);
+    ctx.font = F(ns);
+    ctx.direction = "ltr"; ctx.textAlign = "right";
+    heavy(num, right - labelW, numBase);
+    ctx.direction = "rtl";
+  }
   // أبيض وأسود صافي للطابعة الحرارية
   const img = ctx.getImageData(0,0,STICKER_W,STICKER_H), d = img.data;
   for(let i=0;i<d.length;i+=4){ const v = (d[i]*0.3 + d[i+1]*0.59 + d[i+2]*0.11) < 150 ? 0 : 255; d[i]=d[i+1]=d[i+2]=v; d[i+3]=255; }
