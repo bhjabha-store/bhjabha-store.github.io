@@ -1946,7 +1946,8 @@ function drawInvoiceStickerCanvas(inv){
   ctx.fillStyle = "#fff"; ctx.fillRect(0,0,STICKER_W,STICKER_H);
   ctx.fillStyle = "#000"; ctx.strokeStyle = "#000";
   // كل الكتابة غامقة وعريضة: نكتبوها ونحطوا حواليها خط أسود رقيق باش تتخّن في الطابعة الحرارية
-  const heavy = (t, x, y)=>{ ctx.fillText(t, x, y); ctx.save(); ctx.lineWidth = 2.5; ctx.lineJoin = "round"; ctx.strokeText(t, x, y); ctx.restore(); };
+  // الكتابة الصغيرة بخط أرق شوية، باش الحروف ما تتعبّاش وتولي بقعة سودة
+  const heavy = (t, x, y)=>{ ctx.fillText(t, x, y); const m = /(\d+)px/.exec(ctx.font); const z = m ? +m[1] : 40; ctx.save(); ctx.lineWidth = z < 52 ? 1.2 : 2.5; ctx.lineJoin = "round"; ctx.strokeText(t, x, y); ctx.restore(); };
   const F = (z)=>`bold ${z}px ${STICKER_FONT}`;
   const wOf = (t, z)=>{ ctx.font = F(z); return ctx.measureText(t).width; };
   // هامش أمان حوالي 2 مم يمين وشمال و1.5 مم فوق وتحت، باش الطابعة ما تقصّش الأطراف
@@ -1957,17 +1958,17 @@ function drawInvoiceStickerCanvas(inv){
   const isCompany = inv.cityGroup==="other";
   const label = "فاتورة رقم";
   const num = String(inv.number);
-  const T = isCompany ? top + 38 : top;
+  const T = isCompany ? top + 50 : top;
   if(isCompany){
-    const ls0 = 30, lw0 = wOf(label + " ", ls0);
-    ctx.font = F(ls0); heavy(label, right, top + 24);
-    ctx.font = F(34); ctx.direction = "ltr"; ctx.textAlign = "right";
-    heavy(num, right - lw0, top + 24);
+    const ls0 = 36, lw0 = wOf(label + " ", ls0);
+    ctx.font = F(ls0); heavy(label, right, top + 36);
+    ctx.font = F(40); ctx.direction = "ltr"; ctx.textAlign = "right";
+    heavy(num, right - lw0, top + 36);
     ctx.direction = "rtl";
   }
   // فوق: لوقو كبير + «متجر بحجابها» بأكبر حجم يدخل
   const title = "متجر بحجابها";
-  const logoSize = isCompany ? 134 : 142, gap = 2;
+  const logoSize = isCompany ? 112 : 142, gap = 2;
   let ts = 72; while(ts>32 && wOf(title, ts) > width - logoSize - gap) ts -= 2;
   const tw = wOf(title, ts);
   const logo = stickerLogoImage();
@@ -2020,10 +2021,35 @@ function drawInvoiceStickerCanvas(inv){
   const numBase = bottom - 4;
   const numTop = isCompany ? bottom + 6 : numBase - ns*0.74;
   const avail = numTop - 10 - (lineY + 6);
-  let f = 1.0, p = plan(f);
-  while(f > 0.55 && p.h > avail){ f -= 0.05; p = plan(f); }
-  // لو فيه مساحة فاضية زايدة، نكبّروا النص شوية
-  while(f < 1.6){ const q = plan(f + 0.05); if(q.h > avail) break; f += 0.05; p = q; }
+  let f = 1.0, p;
+  if(isCompany){
+    // شركات التوصيل: الكتابة الصغيرة بحجم ثابت ومقروء، والكود ياخذ الباقي
+    const rows = [];
+    const cl = String(inv.shipCode||"").trim() ? "كود الشحنة" : "رقم الهاتف";
+    let lz = 40; while(lz>28 && wOf(cl, lz) > width) lz -= 2;
+    const addrRows = [];
+    const one = rest ? `${head} - ${rest}` : head;
+    let oz = 42; while(oz>36 && wOf(one, oz) > width) oz -= 2;
+    if(wOf(one, oz) <= width) addrRows.push({t:one, z:oz});
+    else {
+      let hz = 40; while(hz>28 && wOf(head, hz) > width) hz -= 2; addrRows.push({t:head, z:hz});
+      if(rest){ let rz = 38; ctx.font = F(rz); let ln = stickerWrapLines(ctx, rest, width, 1); while(rz>28 && ctx.measureText(ln[0]).width > width){ rz -= 2; ctx.font = F(rz); ln = stickerWrapLines(ctx, rest, width, 1); } addrRows.push({t:ln[0], z:rz}); }
+    }
+    let fixedH = Math.round(lz*1.18) + addrRows.reduce((s,r)=>s + Math.round(r.z*1.18), 0);
+    // الكود لازم يقعد هو الكبير: لو المساحة ضيقة، نصغّروا سطور العنوان شوية (مش أقل من 32)
+    if((avail - fixedH)/1.18 < 58 && addrRows.length > 1){
+      addrRows.forEach(r=>{ r.z = Math.max(32, Math.round(r.z*0.85)); });
+      fixedH = Math.round(lz*1.18) + addrRows.reduce((s,r)=>s + Math.round(r.z*1.18), 0);
+    }
+    let cz = Math.min(84, Math.floor((avail - fixedH)/1.18)); while(cz>30 && wOf(code, cz) > width) cz -= 2;
+    rows.push({t:cl, z:lz}, {t:code, z:cz}, ...addrRows);
+    p = {rows, h: fixedH + Math.round(cz*1.18)};
+  } else {
+    p = plan(f);
+    while(f > 0.55 && p.h > avail){ f -= 0.05; p = plan(f); }
+    // لو فيه مساحة فاضية زايدة، نكبّروا النص شوية
+    while(f < 1.6){ const q = plan(f + 0.05); if(q.h > avail) break; f += 0.05; p = q; }
+  }
   let y = lineY + 6 + Math.max(0, (avail - p.h)/2);
   p.rows.forEach(r=>{ y += Math.round(r.z*1.18); ctx.font = F(r.z); heavy(r.t, right, y - Math.round(r.z*0.22)); });
 
