@@ -2013,7 +2013,18 @@ const STICKER_PRINTER_SERVICES = [0xff00, 0xffe0, 0x18f0, 0xae30, 0xae00, 0xfee7
   "49535343-fe7d-4ae5-8fa9-9fafd205e455", "e7810a71-73ae-499d-8c15-faa9aef0c3f2", "000018f0-0000-1000-8000-00805f9b34fb"];
 function stickerInvertSetting(){ try{ return localStorage.getItem("bh_sticker_invert")==="1"; }catch(e){ return false; } }
 function setStickerInvert(v){ try{ localStorage.setItem("bh_sticker_invert", v?"1":"0"); }catch(e){} }
-function stickerTsplBytes(canvas){
+function stickerTsplBytes(canvas){ return stickerTsplJob([canvas]); }
+// أمر طباعة واحد لستيكر ولا أكثر، ورا بعض (SIZE/GAP مرة وحدة، وبعدها CLS + BITMAP + PRINT لكل ستيكر)
+function stickerTsplJob(canvases){
+  const enc = new TextEncoder();
+  const parts = [enc.encode(`SIZE 38 mm,25 mm\r\nGAP 2 mm,0 mm\r\nDIRECTION 1\r\n`)];
+  canvases.forEach(cv=>{ const b = stickerTsplOne(cv); parts.push(b); });
+  const total = parts.reduce((n,p)=>n+p.length,0);
+  const out = new Uint8Array(total); let o = 0;
+  parts.forEach(p=>{ out.set(p,o); o += p.length; });
+  return out;
+}
+function stickerTsplOne(canvas){
   // 304×200 نقطة = 38×25 مم على 203 نقطة/إنش
   const W = 304, H = 200, wb = W/8;
   const c = document.createElement("canvas"); c.width = W; c.height = H;
@@ -2031,7 +2042,7 @@ function stickerTsplBytes(canvas){
     if(bit) bmp[y*wb + (x>>3)] |= (0x80 >> (x & 7));
   }
   const enc = new TextEncoder();
-  const head = enc.encode(`SIZE 38 mm,25 mm\r\nGAP 2 mm,0 mm\r\nDIRECTION 1\r\nCLS\r\nBITMAP 0,0,${wb},${H},0,`);
+  const head = enc.encode(`CLS\r\nBITMAP 0,0,${wb},${H},0,`);
   const tail = enc.encode(`\r\nPRINT 1,1\r\n`);
   const out = new Uint8Array(head.length + bmp.length + tail.length);
   out.set(head,0); out.set(bmp,head.length); out.set(tail,head.length+bmp.length);
@@ -2050,7 +2061,9 @@ async function stickerFindWritable(server){
 async function printStickerDirect(){
   const msg = document.getElementById("stickerPrintMsg");
   const say = t=>{ if(msg) msg.textContent = t; };
-  if(!_stickerShare || !_stickerShare.canvas) return;
+  if(!_stickerShare) return;
+  const canvases = _stickerShare.canvases || (_stickerShare.canvas ? [_stickerShare.canvas] : []);
+  if(!canvases.length) return;
   if(!navigator.bluetooth){
     say("Safari في الآيفون ما يدعمش الطباعة بالبلوتوث. للطباعة المباشرة افتح المنظومة من متصفح Bluefy (من App Store)، ولا اضغط «💾 حفظ» واطبعها من OpenLabel.");
     return;
@@ -2065,20 +2078,57 @@ async function printStickerDirect(){
       if(!ch){ say("اتصلت بالجهاز لكن ما لقيتش فيه مكان نبعت له الطباعة. متأكد إنها الطابعة؟"); return; }
       _stickerPrinter = { device, characteristic: ch };
     }
-    const data = stickerTsplBytes(_stickerShare.canvas);
-    say("قاعد نطبع…");
+    const data = stickerTsplJob(canvases);
+    say(canvases.length>1 ? `قاعد نطبع ${canvases.length} ستيكر…` : "قاعد نطبع…");
     const ch = _stickerPrinter.characteristic, step = 100;
     for(let i=0;i<data.length;i+=step){
       const part = data.slice(i, i+step);
       if(ch.properties.writeWithoutResponse && ch.writeValueWithoutResponse){ await ch.writeValueWithoutResponse(part); await new Promise(r=>setTimeout(r, 20)); }
       else await ch.writeValue(part);
     }
-    say("✅ تبعتت للطابعة. لو طلعت الألوان مقلوبة، علّم المربع تحت وعاود.");
+    say(canvases.length>1 ? `✅ تبعتوا ${canvases.length} ستيكر للطابعة. لو طلعت الألوان مقلوبة، علّم المربع تحت وعاود.` : "✅ تبعتت للطابعة. لو طلعت الألوان مقلوبة، علّم المربع تحت وعاود.");
   }catch(e){
     if(e && e.name==="NotFoundError"){ say("ما اخترتش طابعة."); return; }
     _stickerPrinter = null;
     say("ما قدرتش نطبع: " + (e && e.message ? e.message : e) + ". تأكد إن الطابعة شاعلة والبلوتوث مفتوح، وعاود.");
   }
+}
+/* طباعة كل الستيكرات: لكل الطلبيات اللي في القائمة، ورا بعض */
+async function openStickersBulk(ids){
+  const list = (ids||[]).map(id=>state.pendingInvoices.find(i=>i.id===id)).filter(Boolean);
+  if(!list.length){ showToast("ما فيش طلبيات"); return; }
+  const logo = stickerLogoImage();
+  if(!logo.complete){ await new Promise(res=>{ logo.onload = res; logo.onerror = res; setTimeout(res, 3000); }); }
+  const canvases = list.map(inv=>drawInvoiceStickerCanvas(inv));
+  // صورة وحدة فيها كل الستيكرات تحت بعض، للحفظ
+  const gap = 24, sheet = document.createElement("canvas");
+  sheet.width = STICKER_W; sheet.height = canvases.length*STICKER_H + (canvases.length-1)*gap;
+  const sx = sheet.getContext("2d"); sx.fillStyle = "#fff"; sx.fillRect(0,0,sheet.width,sheet.height);
+  canvases.forEach((cv,i)=>{ sx.drawImage(cv, 0, i*(STICKER_H+gap)); if(i){ sx.fillStyle="#999"; sx.fillRect(0, i*(STICKER_H+gap)-gap/2-1, STICKER_W, 2); sx.fillStyle="#fff"; } });
+  _stickerShare = { dataUrl: sheet.toDataURL("image/png"), name: `stickers-${list.length}.png`, canvases };
+  const noCode = list.filter(inv=>inv.cityGroup==="other" && !String(inv.shipCode||"").trim()).map(inv=>"#"+inv.number);
+  const old = document.getElementById("stickerModal"); if(old) old.remove();
+  const m = document.createElement("div");
+  m.id = "stickerModal";
+  m.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px;";
+  m.innerHTML = `<div style="background:#fff;border-radius:12px;padding:16px;max-width:420px;width:100%;text-align:center;max-height:92vh;display:flex;flex-direction:column;">
+    <div style="font-weight:700;margin-bottom:8px;">🏷 ${list.length} ستيكر</div>
+    ${noCode.length ? `<div style="font-size:12px;color:#8A5A00;background:#FFF3D6;border-radius:6px;padding:6px;margin-bottom:8px;">📦 ما فيهمش كود شحنة، فطلع فيهم رقم الهاتف: ${esc(noCode.join("، "))}</div>` : ""}
+    <div style="overflow:auto;flex:1;border:1px solid #eee;border-radius:6px;padding:6px;">${canvases.map(cv=>`<img src="${cv.toDataURL("image/png")}" style="width:100%;border:1px solid #ccc;border-radius:4px;margin-bottom:6px;">`).join("")}</div>
+    <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:10px;">
+      <button class="btn viewer-safe" onclick="printStickerDirect()">🖨 طباعة الكل مباشرة</button>
+      <button class="btn ghost viewer-safe" onclick="saveStickerImage()">💾 حفظ الكل في صورة</button>
+      <button class="btn ghost viewer-safe" onclick="document.getElementById('stickerModal').remove()">إغلاق</button>
+    </div>
+    <div id="stickerPrintMsg" style="font-size:12px;color:#666;margin-top:8px;line-height:1.7;"></div>
+    <label style="display:flex;gap:6px;align-items:center;justify-content:center;font-size:11px;color:#999;margin-top:6px;cursor:pointer;"><input type="checkbox" class="viewer-safe" style="width:auto;margin:0;" ${stickerInvertSetting()?"checked":""} onchange="setStickerInvert(this.checked)"> الطباعة طلعت مقلوبة الألوان (الأبيض أسود)؟ علّم هنا</label>
+    </div>`;
+  m.addEventListener("click", e=>{ if(e.target===m) m.remove(); });
+  document.body.appendChild(m);
+}
+function stickersBulkBtn(list, label){
+  if(!list.length) return "";
+  return `<button class="btn ghost viewer-safe" style="margin:4px 0;" onclick="openStickersBulk(${esc(JSON.stringify(list.map(i=>i.id)))})">🏷 ${label} (${list.length})</button>`;
 }
 function shareStickerImage(){
   if(!_stickerShare) return;
@@ -5122,17 +5172,21 @@ function renderInDeliveryPage(){
       </details>
       <div class="section-hint">محوَّلة لصاحب المتجر أو مندوب/شركة توصيل، بانتظار تسليمها للزبون (عبر رابط المندوب أو تسجيل يدوي)</div>
       <button class="btn secondary viewer-safe" onclick="syncCourierSettlements(); catchUpCourierReturns();">🔄 تحديث من المندوبين</button>
+      ${stickersBulkBtn(inDeliveryList, "طباعة كل الستيكرات")}
     </div>
     <div class="section">
       <div class="section-title">🏪 صاحب المتجر بهاء (${ownerList.length})</div>
+      ${stickersBulkBtn(ownerList, "ستيكرات صاحب المتجر")}
       <div class="table-wrap" style="max-height:420px;"><table><thead>${tableHead}</thead><tbody>${buildRows(ownerList, false)}</tbody></table></div>
     </div>
     <div class="section">
       <div class="section-title">🚴 المندوبون (${repList.length})</div>
+      ${stickersBulkBtn(repList, "ستيكرات المندوبين")}
       ${renderCourierGroups(repList, "🚴", "لا توجد طلبيات قيد التوصيل لدى المندوبين", tableHead, buildRows)}
     </div>
     <div class="section">
       <div class="section-title">🚛 شركات التوصيل (${companyList.length})</div>
+      ${stickersBulkBtn(companyList, "ستيكرات شركات التوصيل")}
       ${renderCourierGroups(companyList, "🚛", "لا توجد طلبيات قيد التوصيل لدى شركات التوصيل", tableHead, buildRows)}
     </div>
   `;
