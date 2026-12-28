@@ -1972,7 +1972,8 @@ function drawInvoiceStickerCanvas(inv){
   ctx.font = `bold ${ts+2}px ${STICKER_FONT}`;
   ctx.fillText("متجر بحجابها", right, top + 72);
   const lineY = top + 106;
-  ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(pad, lineY); ctx.lineTo(right, lineY); ctx.stroke();
+  // الخط تحت الاسم أسود وتخين (6 = 3 نقاط في الطابعة) باش ما يطلعش رمادي ولا متقطّع
+  ctx.fillRect(pad, lineY - 3, right - pad, 6);
   let y = lineY + 8;
   // فواتير شركات التوصيل: كود الشحنة (لو ما فيش كود، يطلع رقم الهاتف). فواتير طرابلس: من غير رقم الهاتف
   const code = inv.cityGroup==="other" ? (String(inv.shipCode||"").trim() || String(inv.phone1||"").trim()) : "";
@@ -1989,7 +1990,7 @@ function drawInvoiceStickerCanvas(inv){
   if(rest && rest!=="-" && rest!==head){
     const maxLines = code ? 1 : 2;
     let size = code ? 30 : 36, lines;
-    do{ ctx.font = `${size}px ${STICKER_FONT}`; lines = stickerWrapLines(ctx, rest, width, maxLines); size -= 2; }
+    do{ ctx.font = `bold ${size}px ${STICKER_FONT}`; lines = stickerWrapLines(ctx, rest, width, maxLines); size -= 2; }
     while(size>=26 && (lines.length > 1 && size>32 || lines.some(l=>ctx.measureText(l).width > width)));
     const lh = Math.round((size+2)*1.2);
     lines.forEach((l,i)=> ctx.fillText(l, right, y + lh*(i+1)));
