@@ -1935,28 +1935,45 @@ function drawInvoiceStickerCanvas(inv){
   const ctx = c.getContext("2d");
   ctx.fillStyle = "#fff"; ctx.fillRect(0,0,STICKER_W,STICKER_H);
   ctx.fillStyle = "#000"; ctx.strokeStyle = "#000";
-  const pad = 20, right = STICKER_W - pad;
-  const logo = stickerLogoImage();
-  if(logo.complete && logo.naturalWidth) ctx.drawImage(logo, pad, 12, 124, 124);
+  // هامش أمان حوالي 2 مم من كل جهة، باش الطابعة ما تقصّش الأطراف
+  const pad = 34, top = 26, right = STICKER_W - pad, width = right - pad;
+  const fit = (text, start, min, bold)=>{ let z = start; do{ ctx.font = `${bold?"bold ":""}${z}px ${STICKER_FONT}`; z -= 2; } while(z>=min && ctx.measureText(text).width > width); return z+2; };
   ctx.direction = "rtl"; ctx.textAlign = "right"; ctx.textBaseline = "alphabetic";
-  ctx.font = `bold 66px ${STICKER_FONT}`;
-  ctx.fillText("متجر", right - 40, 100);
-  ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(pad, 148); ctx.lineTo(right, 148); ctx.stroke();
-  // فواتير شركات التوصيل: كود الشحنة بدل رقم الهاتف (لو ما فيش كود، يطلع الرقم)
-  const code = inv.cityGroup==="other" ? String(inv.shipCode||"").trim() : "";
-  const mainLine = code || String(inv.phone1||"").trim() || "-";
-  let ms = 46;
-  do{ ctx.font = `bold ${ms}px ${STICKER_FONT}`; ms -= 2; } while(ms>=26 && ctx.measureText(mainLine).width > right - pad);
-  ctx.fillText(mainLine, right, 206);
+  // فوق: اللوقو + «متجر بحجابها» كاملة
+  const logoSize = 96;
+  const logo = stickerLogoImage();
+  if(logo.complete && logo.naturalWidth) ctx.drawImage(logo, pad, top, logoSize, logoSize);
+  const titleW = width - logoSize - 14;
+  let ts = 58;
+  do{ ctx.font = `bold ${ts}px ${STICKER_FONT}`; ts -= 2; } while(ts>=30 && ctx.measureText("متجر بحجابها").width > titleW);
+  ctx.fillText("متجر بحجابها", right, top + 68);
+  ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(pad, top + logoSize + 10); ctx.lineTo(right, top + logoSize + 10); ctx.stroke();
+  let y = top + logoSize + 10;
+  // فواتير شركات التوصيل: كود الشحنة (لو ما فيش كود، يطلع رقم الهاتف). فواتير طرابلس: من غير رقم الهاتف
+  const code = inv.cityGroup==="other" ? (String(inv.shipCode||"").trim() || String(inv.phone1||"").trim()) : "";
+  if(code){ fit(code, 44, 26, true); y += 50; ctx.fillText(code, right, y); }
   const loc = invoiceLocationLabels(inv);
   const addr = [loc.city, loc.address].filter(x=>x && x!=="-").join(" - ") || "-";
-  let size = 38, lines;
-  do{ ctx.font = `${size}px ${STICKER_FONT}`; lines = stickerWrapLines(ctx, addr, right - pad, 2); size -= 2; }
-  while(size>=28 && lines.some(l=>ctx.measureText(l).width > right - pad));
-  lines.forEach((l,i)=> ctx.fillText(l, right, 262 + i*50));
-  ctx.font = `bold 32px ${STICKER_FONT}`;
-  ctx.textAlign = "left";
-  ctx.fillText(`فاتورة رقم ${inv.number}`, pad, 384);
+  const maxLines = code ? 2 : 3;
+  let size = 40, lines;
+  do{ ctx.font = `${size}px ${STICKER_FONT}`; lines = stickerWrapLines(ctx, addr, width, maxLines); size -= 2; }
+  while(size>=26 && (lines.length > (code?1:2) && size>34 || lines.some(l=>ctx.measureText(l).width > width)));
+  const lh = Math.round((size+2)*1.25);
+  lines.forEach((l,i)=> ctx.fillText(l, right, y + lh*(i+1) - 4));
+  // تحت: «فاتورة رقم» والرقم كبير
+  const numBase = STICKER_H - 22;
+  const label = "فاتورة رقم";
+  const num = String(inv.number);
+  ctx.font = `bold 34px ${STICKER_FONT}`;
+  const labelW = ctx.measureText(label + " ").width;
+  let ns = 84;
+  do{ ctx.font = `bold ${ns}px ${STICKER_FONT}`; ns -= 2; } while(ns>=40 && ctx.measureText(num).width > width - labelW);
+  ctx.font = `bold 34px ${STICKER_FONT}`;
+  ctx.fillText(label, right, numBase);
+  ctx.font = `bold ${ns+2}px ${STICKER_FONT}`;
+  ctx.direction = "ltr"; ctx.textAlign = "right";
+  ctx.fillText(num, right - labelW, numBase);
+  ctx.direction = "rtl";
   // أبيض وأسود صافي للطابعة الحرارية
   const img = ctx.getImageData(0,0,STICKER_W,STICKER_H), d = img.data;
   for(let i=0;i<d.length;i+=4){ const v = (d[i]*0.3 + d[i+1]*0.59 + d[i+2]*0.11) < 150 ? 0 : 255; d[i]=d[i+1]=d[i+2]=v; d[i+3]=255; }
