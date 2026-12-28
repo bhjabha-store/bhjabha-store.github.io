@@ -1945,6 +1945,8 @@ function drawInvoiceStickerCanvas(inv){
   const ctx = c.getContext("2d");
   ctx.fillStyle = "#fff"; ctx.fillRect(0,0,STICKER_W,STICKER_H);
   ctx.fillStyle = "#000"; ctx.strokeStyle = "#000";
+  // كل الكتابة غامقة وعريضة: نكتبوها ونحطوا حواليها خط أسود رقيق باش تتخّن في الطابعة الحرارية
+  const heavy = (t, x, y)=>{ ctx.fillText(t, x, y); ctx.save(); ctx.lineWidth = 2.5; ctx.lineJoin = "round"; ctx.strokeText(t, x, y); ctx.restore(); };
   // هامش أمان حوالي 2 مم من كل جهة، باش الطابعة ما تقصّش الأطراف
   const pad = 34, top = 26, right = STICKER_W - pad, width = right - pad;
   const fit = (text, start, min, bold)=>{ let z = start; do{ ctx.font = `${bold?"bold ":""}${z}px ${STICKER_FONT}`; z -= 2; } while(z>=min && ctx.measureText(text).width > width); return z+2; };
@@ -1970,14 +1972,14 @@ function drawInvoiceStickerCanvas(inv){
     ctx.drawImage(lc, Math.max(pad, right - tw - 8 - logoSize), top - 6);
   }
   ctx.font = `bold ${ts+2}px ${STICKER_FONT}`;
-  ctx.fillText("متجر بحجابها", right, top + 72);
+  heavy("متجر بحجابها", right, top + 72);
   const lineY = top + 106;
   // الخط تحت الاسم أسود وتخين (6 = 3 نقاط في الطابعة) باش ما يطلعش رمادي ولا متقطّع
   ctx.fillRect(pad, lineY - 3, right - pad, 6);
   let y = lineY + 8;
   // فواتير شركات التوصيل: كود الشحنة (لو ما فيش كود، يطلع رقم الهاتف). فواتير طرابلس: من غير رقم الهاتف
   const code = inv.cityGroup==="other" ? (String(inv.shipCode||"").trim() || String(inv.phone1||"").trim()) : "";
-  if(code){ const cs = fit(code, 56, 30, true); y += cs + 4; ctx.fillText(code, right, y); }
+  if(code){ const cs = fit(code, 56, 30, true); y += cs + 4; heavy(code, right, y); }
   // العنوان: سطر فيه المدينة والمنطقة، وتحته باقي العنوان في سطر وحده
   const loc = invoiceLocationLabels(inv);
   const full = String(loc.address||"").trim();
@@ -1986,14 +1988,14 @@ function drawInvoiceStickerCanvas(inv){
   const rest = (cut>0 ? full.slice(cut+3) : full).trim();
   const head = [loc.city, zonePart].filter(x=>x && x!=="-").join(" - ") || "-";
   const hs = fit(head, code ? 36 : 42, 24, true);
-  y += hs + 8; ctx.fillText(head, right, y);
+  y += hs + 8; heavy(head, right, y);
   if(rest && rest!=="-" && rest!==head){
     const maxLines = code ? 1 : 2;
     let size = code ? 30 : 36, lines;
     do{ ctx.font = `bold ${size}px ${STICKER_FONT}`; lines = stickerWrapLines(ctx, rest, width, maxLines); size -= 2; }
     while(size>=26 && (lines.length > 1 && size>32 || lines.some(l=>ctx.measureText(l).width > width)));
     const lh = Math.round((size+2)*1.2);
-    lines.forEach((l,i)=> ctx.fillText(l, right, y + lh*(i+1)));
+    lines.forEach((l,i)=> heavy(l, right, y + lh*(i+1)));
   }
   // تحت: «فاتورة رقم» والرقم كبير
   // الرقم مرفوع شوية عن الطرف التحتاني
@@ -2005,10 +2007,10 @@ function drawInvoiceStickerCanvas(inv){
   let ns = code ? 60 : 72;
   do{ ctx.font = `bold ${ns}px ${STICKER_FONT}`; ns -= 2; } while(ns>=40 && ctx.measureText(num).width > width - labelW);
   ctx.font = `bold 34px ${STICKER_FONT}`;
-  ctx.fillText(label, right, numBase);
+  heavy(label, right, numBase);
   ctx.font = `bold ${ns+2}px ${STICKER_FONT}`;
   ctx.direction = "ltr"; ctx.textAlign = "right";
-  ctx.fillText(num, right - labelW, numBase);
+  heavy(num, right - labelW, numBase);
   ctx.direction = "rtl";
   // أبيض وأسود صافي للطابعة الحرارية
   const img = ctx.getImageData(0,0,STICKER_W,STICKER_H), d = img.data;
