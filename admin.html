@@ -1947,15 +1947,17 @@ function drawInvoiceStickerCanvas(inv){
   ctx.fillStyle = "#000"; ctx.strokeStyle = "#000";
   // كل الكتابة غامقة وعريضة: نكتبوها ونحطوا حواليها خط أسود رقيق باش تتخّن في الطابعة الحرارية
   const heavy = (t, x, y)=>{ ctx.fillText(t, x, y); ctx.save(); ctx.lineWidth = 2.5; ctx.lineJoin = "round"; ctx.strokeText(t, x, y); ctx.restore(); };
-  // هامش أمان حوالي 2 مم من كل جهة، باش الطابعة ما تقصّش الأطراف
-  const pad = 34, top = 26, right = STICKER_W - pad, width = right - pad;
-  const fit = (text, start, min, bold)=>{ let z = start; do{ ctx.font = `${bold?"bold ":""}${z}px ${STICKER_FONT}`; z -= 2; } while(z>=min && ctx.measureText(text).width > width); return z+2; };
+  const F = (z)=>`bold ${z}px ${STICKER_FONT}`;
+  const wOf = (t, z)=>{ ctx.font = F(z); return ctx.measureText(t).width; };
+  // هامش أمان حوالي 2 مم يمين وشمال و1.5 مم فوق وتحت، باش الطابعة ما تقصّش الأطراف
+  const pad = 32, top = 22, bottom = STICKER_H - 22, right = STICKER_W - pad, width = right - pad;
   ctx.direction = "rtl"; ctx.textAlign = "right"; ctx.textBaseline = "alphabetic";
-  // فوق: اللوقو + «متجر بحجابها» كاملة
-  const logoSize = 116;
-  const titleW = width - logoSize - 14;
-  let ts = 58;
-  do{ ctx.font = `bold ${ts}px ${STICKER_FONT}`; ts -= 2; } while(ts>=30 && ctx.measureText("متجر بحجابها").width > titleW);
+
+  // فوق: لوقو كبير + «متجر بحجابها» بأكبر حجم يدخل
+  const title = "متجر بحجابها";
+  const logoSize = 142, gap = 6;
+  let ts = 72; while(ts>32 && wOf(title, ts) > width - logoSize - gap) ts -= 2;
+  const tw = wOf(title, ts);
   const logo = stickerLogoImage();
   if(logo.complete && logo.naturalWidth){
     // اللوقو أسود صافي: نرسموه وحده ونحوّل أي رمادي لأسود ولا أبيض
@@ -1966,49 +1968,56 @@ function drawInvoiceStickerCanvas(inv){
     const li = lx.getImageData(0,0,logoSize,logoSize), ld = li.data;
     for(let i=0;i<ld.length;i+=4){ const v = (ld[i]*0.3 + ld[i+1]*0.59 + ld[i+2]*0.11) < 170 ? 0 : 255; ld[i]=ld[i+1]=ld[i+2]=v; ld[i+3]=255; }
     lx.putImageData(li,0,0);
-    // اللوقو جنب «متجر بحجابها» على طول (مش في الطرف)
-    ctx.font = `bold ${ts+2}px ${STICKER_FONT}`;
-    const tw = ctx.measureText("متجر بحجابها").width;
-    ctx.drawImage(lc, Math.max(pad, right - tw - 8 - logoSize), top - 6);
+    ctx.drawImage(lc, Math.max(pad, right - tw - gap - logoSize), top - 8);
   }
-  ctx.font = `bold ${ts+2}px ${STICKER_FONT}`;
-  heavy("متجر بحجابها", right, top + 72);
-  const lineY = top + 106;
-  // الخط تحت الاسم أسود وتخين (6 = 3 نقاط في الطابعة) باش ما يطلعش رمادي ولا متقطّع
-  ctx.fillRect(pad, lineY - 3, right - pad, 6);
-  let y = lineY + 8;
-  // فواتير شركات التوصيل: كود الشحنة (لو ما فيش كود، يطلع رقم الهاتف). فواتير طرابلس: من غير رقم الهاتف
+  ctx.font = F(ts);
+  heavy(title, right, top - 8 + logoSize/2 + ts*0.36);
+  const lineY = top - 8 + logoSize + 4;
+  // الخط تحت الاسم أسود وتخين (6 = 3 نقاط في الطابعة)
+  ctx.fillRect(pad, lineY - 3, width, 6);
+
+  // تحت: «فاتورة رقم» والرقم كبير
+  const label = "فاتورة رقم";
+  const num = String(inv.number);
+  const ls = 36, labelW = wOf(label + " ", ls);
+  const isCompany = inv.cityGroup==="other";
+  let ns = isCompany ? 72 : 92; while(ns>40 && wOf(num, ns) > width - labelW) ns -= 2;
+
+  // النص في النص: كود الشحنة (شركات التوصيل)، المدينة والمنطقة، وباقي العنوان — بأكبر حجم يعبّي المساحة
   const code = inv.cityGroup==="other" ? (String(inv.shipCode||"").trim() || String(inv.phone1||"").trim()) : "";
-  if(code){ const cs = fit(code, 56, 30, true); y += cs + 4; heavy(code, right, y); }
-  // العنوان: سطر فيه المدينة والمنطقة، وتحته باقي العنوان في سطر وحده
   const loc = invoiceLocationLabels(inv);
   const full = String(loc.address||"").trim();
   const cut = full.indexOf(" - ");
   const zonePart = cut>0 ? full.slice(0,cut).trim() : "";
-  const rest = (cut>0 ? full.slice(cut+3) : full).trim();
+  const rest0 = (cut>0 ? full.slice(cut+3) : full).trim();
   const head = [loc.city, zonePart].filter(x=>x && x!=="-").join(" - ") || "-";
-  const hs = fit(head, code ? 36 : 42, 24, true);
-  y += hs + 8; heavy(head, right, y);
-  if(rest && rest!=="-" && rest!==head){
-    const maxLines = code ? 1 : 2;
-    let size = code ? 30 : 36, lines;
-    do{ ctx.font = `bold ${size}px ${STICKER_FONT}`; lines = stickerWrapLines(ctx, rest, width, maxLines); size -= 2; }
-    while(size>=26 && (lines.length > 1 && size>32 || lines.some(l=>ctx.measureText(l).width > width)));
-    const lh = Math.round((size+2)*1.2);
-    lines.forEach((l,i)=> heavy(l, right, y + lh*(i+1)));
-  }
-  // تحت: «فاتورة رقم» والرقم كبير
-  // الرقم مرفوع شوية عن الطرف التحتاني
-  const numBase = STICKER_H - 52;
-  const label = "فاتورة رقم";
-  const num = String(inv.number);
-  ctx.font = `bold 34px ${STICKER_FONT}`;
-  const labelW = ctx.measureText(label + " ").width;
-  let ns = code ? 60 : 72;
-  do{ ctx.font = `bold ${ns}px ${STICKER_FONT}`; ns -= 2; } while(ns>=40 && ctx.measureText(num).width > width - labelW);
-  ctx.font = `bold 34px ${STICKER_FONT}`;
+  const rest = (rest0 && rest0!=="-" && rest0!==head) ? rest0 : "";
+  const plan = (f, numSize)=>{
+    const rows = [];
+    if(code){ let z = Math.round(66*f); while(z>26 && wOf(code, z) > width) z -= 2; rows.push({t:code, z}); }
+    let hz = Math.round((code?44:52)*f); while(hz>22 && wOf(head, hz) > width) hz -= 2; rows.push({t:head, z:hz});
+    if(rest){
+      const rz = Math.round((code?36:44)*f);
+      ctx.font = F(rz);
+      const lines = stickerWrapLines(ctx, rest, width, code ? 1 : 2);
+      lines.forEach(l=>rows.push({t:l, z:rz}));
+    }
+    const h = rows.reduce((s,r)=>s + Math.round(r.z*1.18), 0);
+    return {rows, h};
+  };
+  const numBase = bottom - 4;
+  const numTop = numBase - ns*0.74;
+  const avail = numTop - 10 - (lineY + 6);
+  let f = 1.0, p = plan(f);
+  while(f > 0.55 && p.h > avail){ f -= 0.05; p = plan(f); }
+  // لو فيه مساحة فاضية زايدة، نكبّروا النص شوية
+  while(f < 1.4){ const q = plan(f + 0.05); if(q.h > avail) break; f += 0.05; p = q; }
+  let y = lineY + 6 + Math.max(0, (avail - p.h)/2);
+  p.rows.forEach(r=>{ y += Math.round(r.z*1.18); ctx.font = F(r.z); heavy(r.t, right, y - Math.round(r.z*0.22)); });
+
+  ctx.font = F(ls);
   heavy(label, right, numBase);
-  ctx.font = `bold ${ns+2}px ${STICKER_FONT}`;
+  ctx.font = F(ns);
   ctx.direction = "ltr"; ctx.textAlign = "right";
   heavy(num, right - labelW, numBase);
   ctx.direction = "rtl";
