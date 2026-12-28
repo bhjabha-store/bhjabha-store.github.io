@@ -1995,7 +1995,9 @@ function drawInvoiceStickerCanvas(inv){
   const rest = (rest0 && rest0!=="-" && rest0!==head) ? rest0 : "";
   const plan = (f, numSize)=>{
     const rows = [];
-    if(code){ let z = Math.round(84*f); while(z>26 && wOf(code, z) > width) z -= 2; rows.push({t:code, z}); }
+    // «كود الشحنة» في سطر، وتحته الكود (ولو ما فيش كود، «رقم الهاتف» وتحته الرقم)
+    if(code){ const cl = String(inv.shipCode||"").trim() ? "كود الشحنة" : "رقم الهاتف"; let lz = Math.round(50*f); while(lz>20 && wOf(cl, lz) > width) lz -= 2; rows.push({t:cl, z:lz}); }
+    if(code){ let z = Math.round(80*f); while(z>26 && wOf(code, z) > width) z -= 2; rows.push({t:code, z}); }
     let hz = Math.round((code?44:52)*f); while(hz>22 && wOf(head, hz) > width) hz -= 2; rows.push({t:head, z:hz});
     if(rest){
       const rz = Math.round((code?36:44)*f);
