@@ -1981,7 +1981,8 @@ async function openStickerForInvoice(id){
     ${inv.cityGroup==="other" && !String(inv.shipCode||"").trim() ? `<div style="font-size:12px;color:#8A5A00;background:#FFF3D6;border-radius:6px;padding:6px;margin-bottom:8px;">📦 الفاتورة هذي ما فيهاش كود شحنة، فطلع رقم الهاتف. زيد الكود من «قيد التوصيل» وعاود الستيكر.</div>` : ""}
     <img src="${dataUrl}" alt="ستيكر" style="width:100%;border:1px solid #ccc;border-radius:6px;background:#fff;">
     <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:10px;">
-      <button class="btn viewer-safe" onclick="printStickerDirect()">🖨 طباعة مباشرة</button>
+      <button class="btn viewer-safe" onclick="printStickerBrowser()">🖨 طباعة (كمبيوتر)</button>
+      <button class="btn ghost viewer-safe" onclick="printStickerDirect()">📶 طباعة بالبلوتوث</button>
       <button class="btn ghost viewer-safe" onclick="saveStickerImage()">💾 حفظ</button>
       <button class="btn ghost viewer-safe" onclick="document.getElementById('stickerModal').remove()">إغلاق</button>
     </div>
@@ -2018,9 +2019,49 @@ const STICKER_PRINTER_NAME_PREFIXES = ["CC", "cc", "Printer", "PRINTER", "PT", "
 // لغة الطابعة: TSC (أوامر الستيكر TSPL) ولا ESC (أوامر الوصل ESC/POS)
 function stickerLangSetting(){ try{ return localStorage.getItem("bh_sticker_lang")==="esc" ? "esc" : "tsc"; }catch(e){ return "tsc"; } }
 function setStickerLang(v){ try{ localStorage.setItem("bh_sticker_lang", v==="esc"?"esc":"tsc"); }catch(e){} }
+function stickerFlipSetting(){ try{ return localStorage.getItem("bh_sticker_flip")==="1"; }catch(e){ return false; } }
+function setStickerFlip(v){ try{ localStorage.setItem("bh_sticker_flip", v?"1":"0"); }catch(e){} }
+/* 🖨 طباعة من الكمبيوتر: نافذة الطباعة فيها الستيكر بس، كل ستيكر في صفحة 38×25 مم.
+   تختار الطابعة CC360 مرة وحدة، وChrome/Edge يتذكرها. */
+function printStickerBrowser(){
+  const msg = document.getElementById("stickerPrintMsg");
+  if(!_stickerShare) return;
+  const canvases = _stickerShare.canvases || (_stickerShare.canvas ? [_stickerShare.canvas] : []);
+  if(!canvases.length) return;
+  const flip = stickerFlipSetting();
+  const old = document.getElementById("stickerPrintFrame"); if(old) old.remove();
+  const fr = document.createElement("iframe");
+  fr.id = "stickerPrintFrame";
+  fr.setAttribute("aria-hidden","true");
+  fr.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;";
+  document.body.appendChild(fr);
+  const imgs = canvases.map(cv=>`<div class="pg"><img src="${cv.toDataURL("image/png")}"></div>`).join("");
+  const doc = fr.contentWindow.document;
+  doc.open();
+  doc.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>ستيكر</title><style>
+    @page { size: 38mm 25mm; margin: 0; }
+    html, body { margin: 0; padding: 0; background: #fff; }
+    .pg { width: 38mm; height: 25mm; overflow: hidden; page-break-after: always; break-after: page; }
+    .pg:last-child { page-break-after: auto; break-after: auto; }
+    .pg img { display: block; width: 38mm; height: 25mm; ${flip ? "transform: rotate(180deg);" : ""} }
+    * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  </style></head><body>${imgs}</body></html>`);
+  doc.close();
+  const go = ()=>{
+    try{ fr.contentWindow.focus(); fr.contentWindow.print(); }
+    catch(e){ if(msg) msg.textContent = "ما قدرتش نفتح نافذة الطباعة: " + (e && e.message ? e.message : e); return; }
+    if(msg) msg.textContent = "في نافذة الطباعة: اختار CC360، والهوامش «بدون» (None)، والحجم 100%، وشيل «الرأس والتذييل». مرة وحدة بس، والمتصفح يتذكرهم.";
+    setTimeout(()=>{ try{ fr.remove(); }catch(_){} }, 60000);
+  };
+  const pics = Array.from(doc.images);
+  let started = false; const once = ()=>{ if(started) return; started = true; go(); };
+  Promise.all(pics.map(im=>im.complete ? 1 : new Promise(r=>{ im.onload = r; im.onerror = r; }))).then(()=>setTimeout(once, 150));
+  setTimeout(once, 2000);
+}
 function stickerPrinterExtrasHtml(){
   const lang = stickerLangSetting();
-  return `<div style="display:flex;gap:6px;align-items:center;justify-content:center;flex-wrap:wrap;font-size:11px;color:#999;margin-top:6px;">
+  return `<label style="display:flex;gap:6px;align-items:center;justify-content:center;font-size:11px;color:#999;margin-top:6px;cursor:pointer;"><input type="checkbox" class="viewer-safe" style="width:auto;margin:0;" ${stickerFlipSetting()?"checked":""} onchange="setStickerFlip(this.checked)"> الستيكر طالع مقلوب (راسه لتحت) من الكمبيوتر؟ علّم هنا</label>
+    <div style="display:flex;gap:6px;align-items:center;justify-content:center;flex-wrap:wrap;font-size:11px;color:#999;margin-top:6px;">
       <span>لغة الطابعة:</span>
       <select class="viewer-safe" style="width:auto;font-size:11px;padding:2px 4px;" onchange="setStickerLang(this.value)">
         <option value="tsc" ${lang==="tsc"?"selected":""}>TSC (ستيكر)</option>
@@ -2168,7 +2209,8 @@ async function openStickersBulk(ids){
     ${noCode.length ? `<div style="font-size:12px;color:#8A5A00;background:#FFF3D6;border-radius:6px;padding:6px;margin-bottom:8px;">📦 ما فيهمش كود شحنة، فطلع فيهم رقم الهاتف: ${esc(noCode.join("، "))}</div>` : ""}
     <div style="overflow:auto;flex:1;border:1px solid #eee;border-radius:6px;padding:6px;">${canvases.map(cv=>`<img src="${cv.toDataURL("image/png")}" style="width:100%;border:1px solid #ccc;border-radius:4px;margin-bottom:6px;">`).join("")}</div>
     <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:10px;">
-      <button class="btn viewer-safe" onclick="printStickerDirect()">🖨 طباعة الكل مباشرة</button>
+      <button class="btn viewer-safe" onclick="printStickerBrowser()">🖨 طباعة الكل (كمبيوتر)</button>
+      <button class="btn ghost viewer-safe" onclick="printStickerDirect()">📶 الكل بالبلوتوث</button>
       <button class="btn ghost viewer-safe" onclick="saveStickerImage()">💾 حفظ الكل في صورة</button>
       <button class="btn ghost viewer-safe" onclick="document.getElementById('stickerModal').remove()">إغلاق</button>
     </div>
