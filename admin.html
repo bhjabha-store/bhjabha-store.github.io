@@ -1957,7 +1957,7 @@ function drawInvoiceStickerCanvas(inv){
     // اللوقو جنب «متجر بحجابها» على طول (مش في الطرف)
     ctx.font = `bold ${ts+2}px ${STICKER_FONT}`;
     const tw = ctx.measureText("متجر بحجابها").width;
-    ctx.drawImage(lc, Math.max(pad, right - tw - 12 - logoSize), top - 6);
+    ctx.drawImage(lc, Math.max(pad, right - tw - 8 - logoSize), top - 6);
   }
   ctx.font = `bold ${ts+2}px ${STICKER_FONT}`;
   ctx.fillText("متجر بحجابها", right, top + 72);
@@ -1966,15 +1966,24 @@ function drawInvoiceStickerCanvas(inv){
   let y = lineY + 8;
   // فواتير شركات التوصيل: كود الشحنة (لو ما فيش كود، يطلع رقم الهاتف). فواتير طرابلس: من غير رقم الهاتف
   const code = inv.cityGroup==="other" ? (String(inv.shipCode||"").trim() || String(inv.phone1||"").trim()) : "";
-  if(code){ fit(code, 44, 26, true); y += 50; ctx.fillText(code, right, y); }
+  if(code){ const cs = fit(code, 56, 30, true); y += cs + 4; ctx.fillText(code, right, y); }
+  // العنوان: سطر فيه المدينة والمنطقة، وتحته باقي العنوان في سطر وحده
   const loc = invoiceLocationLabels(inv);
-  const addr = [loc.city, loc.address].filter(x=>x && x!=="-").join(" - ") || "-";
-  const maxLines = code ? 1 : 2;
-  let size = 40, lines;
-  do{ ctx.font = `${size}px ${STICKER_FONT}`; lines = stickerWrapLines(ctx, addr, width, maxLines); size -= 2; }
-  while(size>=26 && (lines.length > (code?1:2) && size>34 || lines.some(l=>ctx.measureText(l).width > width)));
-  const lh = Math.round((size+2)*1.25);
-  lines.forEach((l,i)=> ctx.fillText(l, right, y + lh*(i+1) - 4));
+  const full = String(loc.address||"").trim();
+  const cut = full.indexOf(" - ");
+  const zonePart = cut>0 ? full.slice(0,cut).trim() : "";
+  const rest = (cut>0 ? full.slice(cut+3) : full).trim();
+  const head = [loc.city, zonePart].filter(x=>x && x!=="-").join(" - ") || "-";
+  const hs = fit(head, code ? 36 : 42, 24, true);
+  y += hs + 8; ctx.fillText(head, right, y);
+  if(rest && rest!=="-" && rest!==head){
+    const maxLines = code ? 1 : 2;
+    let size = code ? 30 : 36, lines;
+    do{ ctx.font = `${size}px ${STICKER_FONT}`; lines = stickerWrapLines(ctx, rest, width, maxLines); size -= 2; }
+    while(size>=26 && (lines.length > 1 && size>32 || lines.some(l=>ctx.measureText(l).width > width)));
+    const lh = Math.round((size+2)*1.2);
+    lines.forEach((l,i)=> ctx.fillText(l, right, y + lh*(i+1)));
+  }
   // تحت: «فاتورة رقم» والرقم كبير
   // الرقم مرفوع شوية عن الطرف التحتاني
   const numBase = STICKER_H - 52;
@@ -1982,7 +1991,7 @@ function drawInvoiceStickerCanvas(inv){
   const num = String(inv.number);
   ctx.font = `bold 34px ${STICKER_FONT}`;
   const labelW = ctx.measureText(label + " ").width;
-  let ns = 84;
+  let ns = code ? 60 : 72;
   do{ ctx.font = `bold ${ns}px ${STICKER_FONT}`; ns -= 2; } while(ns>=40 && ctx.measureText(num).width > width - labelW);
   ctx.font = `bold 34px ${STICKER_FONT}`;
   ctx.fillText(label, right, numBase);
