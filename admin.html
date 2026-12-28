@@ -1528,7 +1528,17 @@ function logActivity(text){
 function fmt(n){ if(n===undefined||n===null||isNaN(n)) n=0; return Number(n).toLocaleString("en-US",{maximumFractionDigits:2, minimumFractionDigits:0}) + " " + state.settings.currency; }
 function fmtNum(n){ if(n===undefined||n===null||isNaN(n)) n=0; return Number(n).toLocaleString("en-US",{maximumFractionDigits:2}); }
 function sumBy(arr,key){ return arr.reduce((s,x)=>s+(Number(x[key])||0),0); }
-function todayStr(){ const d = new Date(); const p2 = n=>String(n).padStart(2,"0"); return d.getFullYear()+"-"+p2(d.getMonth()+1)+"-"+p2(d.getDate()); } // تاريخ محلي (وليس UTC) كي لا يتأخر يوماً بعد منتصف الليل
+// تاريخ اليوم بتوقيت طرابلس دايماً، مهما كانت المنطقة الزمنية في الجهاز (لو الكمبيوتر على توقيت السعودية مثلاً،
+// بعد الساعة 11 بالليل كان يحسب اليوم اللي بعده، فالتقرير يطلع صفر والفواتير تاخذ تاريخ بكرة)
+function todayStr(){
+  try{
+    const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Tripoli", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
+    const g = t=>(parts.find(x=>x.type===t)||{}).value;
+    const y = g("year"), m = g("month"), d = g("day");
+    if(y && m && d) return `${y}-${m}-${d}`;
+  }catch(e){}
+  const d = new Date(); const p2 = n=>String(n).padStart(2,"0"); return d.getFullYear()+"-"+p2(d.getMonth()+1)+"-"+p2(d.getDate());
+}
 const MIN_MONEY_DATE = "2022-01-01";
 /* تاريخ غريب: سنة قبل 2022 أو تاريخ مكتوب غلط (مثلاً 0005-12-21). يطلع فوق في القوائم وبعلامة ⚠ باش ما يتخبّاش */
 function isOddDate(d){
