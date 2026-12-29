@@ -1946,11 +1946,16 @@ function stickerWrapLines(ctx, text, maxW, maxLines){
   return lines;
 }
 function drawInvoiceSticker(inv){ return drawInvoiceStickerCanvas(inv).toDataURL("image/png"); }
-function drawInvoiceStickerCanvas(inv){
+// opts.scale: نرسموا بدقة أعلى (نفس التصميم)، opts.raw: من غير تحويل للأبيض والأسود (للطابعة نحولوه بعد التصغير)
+function drawInvoiceStickerCanvas(inv, opts){
+  opts = opts || {};
+  const sc = opts.scale || 1;
   const c = document.createElement("canvas");
-  c.width = STICKER_W; c.height = STICKER_H;
+  c.width = STICKER_W * sc; c.height = STICKER_H * sc;
+  c._inv = inv;
   const ctx = c.getContext("2d");
-  ctx.fillStyle = "#fff"; ctx.fillRect(0,0,STICKER_W,STICKER_H);
+  ctx.fillStyle = "#fff"; ctx.fillRect(0,0,c.width,c.height);
+  if(sc !== 1) ctx.scale(sc, sc);
   ctx.fillStyle = "#000"; ctx.strokeStyle = "#000";
   // كل الكتابة غامقة وعريضة: نكتبوها ونحطوا حواليها خط أسود رقيق باش تتخّن في الطابعة الحرارية
   // الكتابة الصغيرة بخط أرق شوية، باش الحروف ما تتعبّاش وتولي بقعة سودة
@@ -2075,6 +2080,7 @@ function drawInvoiceStickerCanvas(inv){
     ctx.fillText(num, right - labelW, numBase);
     ctx.direction = "rtl";
   }
+  if(opts.raw) return c;
   // أبيض وأسود صافي للطابعة الحرارية
   const img = ctx.getImageData(0,0,STICKER_W,STICKER_H), d = img.data;
   for(let i=0;i<d.length;i+=4){ const v = (d[i]*0.3 + d[i+1]*0.59 + d[i+2]*0.11) < 150 ? 0 : 255; d[i]=d[i+1]=d[i+2]=v; d[i+3]=255; }
@@ -2142,11 +2148,34 @@ function setStickerFlip(v){ try{ localStorage.setItem("bh_sticker_flip", v?"1":"
 /* 🖨 طباعة من الكمبيوتر: نافذة الطباعة فيها الستيكر بس، كل ستيكر في صفحة 38×25 مم.
    تختار الطابعة CC360 مرة وحدة، وChrome/Edge يتذكرها. */
 // الستيكر بدقة الطابعة: 304×200 نقطة = 38×25 مم على 203 نقطة/إنش. الخطوط الرقيقة تقعد سودة
+// صورة الطابعة: 304×200 نقطة بالضبط (38×25 مم على 203 نقطة في الإنش)، أسود وأبيض صافي.
+// نرسموا الستيكر بدقة 4 أضعاف الطابعة، ونحسبوا كل نقطة من متوسط 4×4 بيكسل، وبعدها أبيض وأسود مرة وحدة بس.
+// هكي الخطوط تطلع بعرضها الصحيح وحوافها نظيفة، والكتابة الرقيقة ما تتقطّعش.
+const STICKER_PRINT_W = 304, STICKER_PRINT_H = 200, STICKER_PRINT_THRESHOLD = 160;
 function stickerPrinterCanvas(canvas){
-  const W = 304, H = 200;
+  const W = STICKER_PRINT_W, H = STICKER_PRINT_H;
   const c = document.createElement("canvas"); c.width = W; c.height = H;
   const x = c.getContext("2d");
   x.fillStyle = "#fff"; x.fillRect(0,0,W,H);
+  if(canvas && canvas._inv){
+    const k = 4; // 4 نقاط رسم لكل نقطة طابعة
+    const big = drawInvoiceStickerCanvas(canvas._inv, { scale: (W*k)/STICKER_W, raw: true });
+    const bd = big.getContext("2d").getImageData(0,0,big.width,big.height).data, BW = big.width;
+    const im = x.getImageData(0,0,W,H), d = im.data;
+    for(let py=0; py<H; py++){
+      for(let px=0; px<W; px++){
+        let sum = 0;
+        for(let dy=0; dy<k; dy++){
+          let o = ((py*k+dy)*BW + px*k) * 4;
+          for(let dx=0; dx<k; dx++, o+=4) sum += bd[o]*0.3 + bd[o+1]*0.59 + bd[o+2]*0.11;
+        }
+        const v = (sum/(k*k)) < STICKER_PRINT_THRESHOLD ? 0 : 255;
+        const i = (py*W + px) * 4; d[i]=d[i+1]=d[i+2]=v; d[i+3]=255;
+      }
+    }
+    x.putImageData(im,0,0);
+    return c;
+  }
   x.imageSmoothingEnabled = true; if("imageSmoothingQuality" in x) x.imageSmoothingQuality = "high";
   x.drawImage(canvas, 0, 0, W, H);
   const im = x.getImageData(0,0,W,H), d = im.data;
