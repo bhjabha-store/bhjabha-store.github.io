@@ -4633,14 +4633,7 @@ async function confirmAssignCourier(){
   inv.courierName = courierName;
   inv.deliveryStage = "in_delivery";
   logActivity(`تحويل الفاتورة #${inv.number} للتوصيل مع ${type==="owner"?"صاحب المتجر بهاء":courierName}`);
-  sendAdminTelegramNotification(
-    `🚚 <b>الفاتورة #${inv.number} أصبحت قيد التوصيل</b>\n` +
-    `👤 ${type==="owner"?"صاحب المتجر بهاء":(type==="rep"?"المندوب: "+courierName:"شركة: "+courierName)}\n` +
-    invoicePlaceTelegram(inv) + invoiceChatTelegram(inv) +
-    `📞 ${inv.phone1||"-"}\n` +
-    (inv.notes && String(inv.notes).trim() ? `📝 ملاحظة: ${esc(String(inv.notes).trim())}\n` : "") +
-    `💰 الإجمالي: ${fmtNum(inv.totalAmount)}`
-  );
+  // ما فيش رسالة تيليجرام عند التحويل للتوصيل (طلب بهاء 29 ديسمبر). باقي الإشعارات زي ما هي
   assigningInvoiceId = null; assignCourierType = "owner"; assignSelectedId = ""; assignNewName = ""; assignNewPin = "";
   await saveState();
   render();
