@@ -1947,7 +1947,7 @@ function drawInvoiceStickerCanvas(inv){
   ctx.fillStyle = "#000"; ctx.strokeStyle = "#000";
   // كل الكتابة غامقة وعريضة: نكتبوها ونحطوا حواليها خط أسود رقيق باش تتخّن في الطابعة الحرارية
   // الكتابة الصغيرة بخط أرق شوية، باش الحروف ما تتعبّاش وتولي بقعة سودة
-  const heavy = (t, x, y)=>{ ctx.fillText(t, x, y); const m = /(\d+)px/.exec(ctx.font); const z = m ? +m[1] : 40; ctx.save(); ctx.lineWidth = z < 52 ? 1.2 : 2.5; ctx.lineJoin = "round"; ctx.strokeText(t, x, y); ctx.restore(); };
+  const heavy = (t, x, y)=>{ ctx.fillText(t, x, y); const m = /(\d+)px/.exec(ctx.font); const z = m ? +m[1] : 40; if(z < 52) return; ctx.save(); ctx.lineWidth = 2.5; ctx.lineJoin = "round"; ctx.strokeText(t, x, y); ctx.restore(); };
   const F = (z)=>`bold ${z}px ${STICKER_FONT}`;
   const wOf = (t, z)=>{ ctx.font = F(z); return ctx.measureText(t).width; };
   // هامش أمان حوالي 2 مم يمين وشمال و1.5 مم فوق وتحت، باش الطابعة ما تقصّش الأطراف
@@ -1958,12 +1958,12 @@ function drawInvoiceStickerCanvas(inv){
   const isCompany = inv.cityGroup==="other";
   const label = "فاتورة رقم";
   const num = String(inv.number);
-  const T = isCompany ? top + 50 : top;
+  const T = isCompany ? top + 52 : top;
   if(isCompany){
-    const ls0 = 36, lw0 = wOf(label + " ", ls0);
-    ctx.font = F(ls0); heavy(label, right, top + 36);
-    ctx.font = F(40); ctx.direction = "ltr"; ctx.textAlign = "right";
-    heavy(num, right - lw0, top + 36);
+    const ls0 = 40, lw0 = wOf(label + " ", ls0);
+    ctx.font = F(ls0); heavy(label, right, top + 38);
+    ctx.font = F(44); ctx.direction = "ltr"; ctx.textAlign = "right";
+    heavy(num, right - lw0, top + 38);
     ctx.direction = "rtl";
   }
   // فوق: لوقو كبير + «متجر بحجابها» بأكبر حجم يدخل
@@ -2026,14 +2026,14 @@ function drawInvoiceStickerCanvas(inv){
     // شركات التوصيل: الكتابة الصغيرة بحجم ثابت ومقروء، والكود ياخذ الباقي
     const rows = [];
     const cl = String(inv.shipCode||"").trim() ? "كود الشحنة" : "رقم الهاتف";
-    let lz = 40; while(lz>28 && wOf(cl, lz) > width) lz -= 2;
+    let lz = 44; while(lz>30 && wOf(cl, lz) > width) lz -= 2;
     const addrRows = [];
     const one = rest ? `${head} - ${rest}` : head;
-    let oz = 42; while(oz>36 && wOf(one, oz) > width) oz -= 2;
+    let oz = 46; while(oz>38 && wOf(one, oz) > width) oz -= 2;
     if(wOf(one, oz) <= width) addrRows.push({t:one, z:oz});
     else {
-      let hz = 40; while(hz>28 && wOf(head, hz) > width) hz -= 2; addrRows.push({t:head, z:hz});
-      if(rest){ let rz = 38; ctx.font = F(rz); let ln = stickerWrapLines(ctx, rest, width, 1); while(rz>28 && ctx.measureText(ln[0]).width > width){ rz -= 2; ctx.font = F(rz); ln = stickerWrapLines(ctx, rest, width, 1); } addrRows.push({t:ln[0], z:rz}); }
+      let hz = 44; while(hz>30 && wOf(head, hz) > width) hz -= 2; addrRows.push({t:head, z:hz});
+      if(rest){ let rz = 42; while(rz>30 && wOf(rest, rz) > width) rz -= 2; ctx.font = F(rz); addrRows.push({t:stickerWrapLines(ctx, rest, width, 1)[0], z:rz}); }
     }
     let fixedH = Math.round(lz*1.18) + addrRows.reduce((s,r)=>s + Math.round(r.z*1.18), 0);
     // الكود لازم يقعد هو الكبير: لو المساحة ضيقة، نصغّروا سطور العنوان شوية (مش أقل من 32)
@@ -2136,7 +2136,7 @@ function stickerPrinterCanvas(canvas){
   x.imageSmoothingEnabled = true; if("imageSmoothingQuality" in x) x.imageSmoothingQuality = "high";
   x.drawImage(canvas, 0, 0, W, H);
   const im = x.getImageData(0,0,W,H), d = im.data;
-  for(let i=0;i<d.length;i+=4){ const v = (d[i]*0.3 + d[i+1]*0.59 + d[i+2]*0.11) < 185 ? 0 : 255; d[i]=d[i+1]=d[i+2]=v; d[i+3]=255; }
+  for(let i=0;i<d.length;i+=4){ const v = (d[i]*0.3 + d[i+1]*0.59 + d[i+2]*0.11) < 150 ? 0 : 255; d[i]=d[i+1]=d[i+2]=v; d[i+3]=255; }
   x.putImageData(im,0,0);
   return c;
 }
