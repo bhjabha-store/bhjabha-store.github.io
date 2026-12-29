@@ -1375,50 +1375,14 @@ function renderLoginGate(){
   document.getElementById("main").innerHTML = "";
   document.getElementById("sidebar").innerHTML = "";
 }
-/* كلمات مرور المدير والمشاهد تُحفظ مشفّرة (PBKDF2-SHA256 مع ملح عشوائي)، ولا تُحفظ كما هي.
-   الكلمة القديمة المحفوظة كنص عادي تتحوّل لمشفّرة تلقائياً أول مرة يدخل بها صاحبها. */
-const PW_HASH_PREFIX = "pbkdf2$";
-const PW_HASH_ITER = 150000;
-function isHashedPassword(v){ return typeof v==="string" && v.startsWith(PW_HASH_PREFIX); }
-function pwBytesToB64(bytes){ let s=""; new Uint8Array(bytes).forEach(b=>{ s+=String.fromCharCode(b); }); return btoa(s); }
-function pwB64ToBytes(b64){ const s=atob(b64); const out=new Uint8Array(s.length); for(let i=0;i<s.length;i++) out[i]=s.charCodeAt(i); return out; }
-function canHashPasswords(){ return !!(window.crypto && crypto.subtle && crypto.getRandomValues); }
-async function hashPassword(pw, saltB64, iter){
-  const iterations = iter || PW_HASH_ITER;
-  const salt = saltB64 ? pwB64ToBytes(saltB64) : crypto.getRandomValues(new Uint8Array(16));
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(pw), "PBKDF2", false, ["deriveBits"]);
-  const bits = await crypto.subtle.deriveBits({ name:"PBKDF2", salt, iterations, hash:"SHA-256" }, key, 256);
-  return PW_HASH_PREFIX + iterations + "$" + pwBytesToB64(salt) + "$" + pwBytesToB64(bits);
-}
-async function checkPassword(pw, stored){
-  if(!stored) return false;
-  if(!isHashedPassword(stored)) return pw === stored;
-  if(!canHashPasswords()) return false;
-  const parts = stored.split("$");
-  if(parts.length !== 4) return false;
-  const computed = await hashPassword(pw, parts[2], parseInt(parts[1], 10));
-  if(computed.length !== stored.length) return false;
-  let diff = 0;
-  for(let i=0;i<computed.length;i++) diff |= computed.charCodeAt(i) ^ stored.charCodeAt(i);
-  return diff === 0;
-}
-async function attemptLogin(role){
+function attemptLogin(role){
   const pw = document.getElementById("loginPassword").value;
-  const field = role==="admin" ? "adminPassword" : "viewerPassword";
-  const expected = state.settings[field];
+  const expected = role==="admin" ? state.settings.adminPassword : state.settings.viewerPassword;
   if(role==="viewer" && !expected){
     // viewer password not configured — allow blank-password viewer access
-  } else {
-    let ok = false;
-    try{ ok = await checkPassword(pw, expected); }catch(e){ console.error("Password check failed", e); ok = false; }
-    if(!ok){
-      document.getElementById("loginError").textContent = "كلمة المرور غير صحيحة";
-      return;
-    }
-    // الكلمة القديمة كانت محفوظة كنص عادي: نحفظها مشفّرة بدلها
-    if(!isHashedPassword(expected) && canHashPasswords()){
-      try{ state.settings[field] = await hashPassword(pw); saveState(); }catch(e){ console.error("Password upgrade failed", e); }
-    }
+  } else if(pw !== expected){
+    document.getElementById("loginError").textContent = "كلمة المرور غير صحيحة";
+    return;
   }
   authenticated = true;
   currentRole = role;
@@ -5939,8 +5903,8 @@ END $$;</pre>
       <div class="section-title">🔒 الأمان وكلمات المرور</div>
       <div class="section-hint">فعّل تسجيل الدخول بتعيين كلمة مرور المدير — بعدها سيُطلب من أي شخص يفتح النظام اختيار الدخول كمدير (كل الصلاحيات) أو كمشاهد فقط (بدون أي تعديل). اترك كلمة مرور المشاهد فارغة للسماح بالدخول كمشاهد بدون كلمة مرور. هذه كلمة مرور خفيفة داخل التطبيق فقط — الحماية الحقيقية لقاعدة البيانات هي حساب Supabase Auth أعلاه.</div>
       <div class="form-row">
-        <div class="field"><label>كلمة مرور المدير (10 على الأقل)</label><input type="password" id="admin_pw" autocomplete="new-password" placeholder="${state.settings.adminPassword?'●●●●●●● (مُعيّنة)':'غير مُعيّنة'}"></div>
-        <div class="field"><label>كلمة مرور المشاهد (اختياري)</label><input type="password" id="viewer_pw" autocomplete="new-password" placeholder="${state.settings.viewerPassword?'●●●●●●● (مُعيّنة)':'بدون كلمة مرور'}"></div>
+        <div class="field"><label>كلمة مرور المدير</label><input type="password" id="admin_pw" placeholder="${state.settings.adminPassword?'●●●●●●● (مُعيّنة)':'غير مُعيّنة'}"></div>
+        <div class="field"><label>كلمة مرور المشاهد (اختياري)</label><input type="password" id="viewer_pw" placeholder="${state.settings.viewerPassword?'●●●●●●● (مُعيّنة)':'بدون كلمة مرور'}"></div>
       </div>
       <button class="btn" onclick="updatePasswords()">💾 حفظ كلمات المرور</button>
     </div>
@@ -6046,18 +6010,8 @@ async function disconnectSupabase(){
 async function updatePasswords(){
   const adminPw = document.getElementById("admin_pw").value;
   const viewerPw = document.getElementById("viewer_pw").value;
-  if(!adminPw && !viewerPw){ alert("اكتب كلمة المرور الجديدة أولاً"); return; }
-  if(adminPw && adminPw.length < 10){ alert("كلمة مرور المدير لازم تكون 10 حروف أو أرقام على الأقل"); return; }
-  if(viewerPw && viewerPw.length < 6){ alert("كلمة مرور المشاهد لازم تكون 6 حروف أو أرقام على الأقل"); return; }
-  if(adminPw && viewerPw && adminPw === viewerPw){ alert("كلمة مرور المشاهد لازم تكون مختلفة عن كلمة مرور المدير"); return; }
-  if(!canHashPasswords()){ alert("هذا المتصفح ما يدعمش تشفير كلمات المرور. افتح المنظومة من رابطها على الإنترنت (https) وحاول مرة ثانية."); return; }
-  try{
-    if(adminPw) state.settings.adminPassword = await hashPassword(adminPw);
-    if(viewerPw) state.settings.viewerPassword = await hashPassword(viewerPw);
-  }catch(e){
-    alert("تعذّر تشفير كلمة المرور: " + (e && e.message ? e.message : e));
-    return;
-  }
+  if(adminPw) state.settings.adminPassword = adminPw;
+  if(viewerPw) state.settings.viewerPassword = viewerPw;
   logActivity("تحديث كلمات المرور");
   await saveState();
   render();
