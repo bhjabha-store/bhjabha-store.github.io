@@ -1991,7 +1991,7 @@ function drawInvoiceStickerCanvas(inv){
 
   // تحت (طرابلس بس): «فاتورة رقم» والرقم كبير
   const ls = 36, labelW = wOf(label + " ", ls);
-  let ns = 78; while(ns>40 && wOf(num, ns) > width - labelW) ns -= 2;
+  let ns = 66; while(ns>40 && wOf(num, ns) > width - labelW) ns -= 2;
 
   // النص في النص: كود الشحنة (شركات التوصيل)، المدينة والمنطقة، وباقي العنوان — بأكبر حجم يعبّي المساحة
   const code = inv.cityGroup==="other" ? (String(inv.shipCode||"").trim() || String(inv.phone1||"").trim()) : "";
@@ -2041,8 +2041,8 @@ function drawInvoiceStickerCanvas(inv){
       addrRows.forEach(r=>{ r.z = Math.max(32, Math.round(r.z*0.85)); });
       fixedH = Math.round(lz*1.18) + addrRows.reduce((s,r)=>s + Math.round(r.z*1.18), 0);
     }
-    let cz = Math.min(70, Math.floor((avail - fixedH)/1.18)); while(cz>30 && wOf(code, cz) > width) cz -= 2;
-    rows.push({t:cl, z:lz}, {t:code, z:cz}, ...addrRows);
+    let cz = Math.min(60, Math.floor((avail - fixedH)/1.18)); while(cz>30 && wOf(code, cz) > width) cz -= 2;
+    rows.push({t:cl, z:lz}, {t:code, z:cz, plain:true}, ...addrRows);
     p = {rows, h: fixedH + Math.round(cz*1.18)};
   } else {
     p = plan(f);
@@ -2051,14 +2051,15 @@ function drawInvoiceStickerCanvas(inv){
     while(f < 1.6){ const q = plan(f + 0.05); if(q.h > avail) break; f += 0.05; p = q; }
   }
   let y = lineY + 6 + Math.max(0, (avail - p.h)/2);
-  p.rows.forEach(r=>{ y += Math.round(r.z*1.18); ctx.font = F(r.z); heavy(r.t, right, y - Math.round(r.z*0.22)); });
+  p.rows.forEach(r=>{ y += Math.round(r.z*1.18); ctx.font = F(r.z); const yy = y - Math.round(r.z*0.22); if(r.plain) ctx.fillText(r.t, right, yy); else heavy(r.t, right, yy); });
 
   if(!isCompany){
     ctx.font = F(ls);
     heavy(label, right, numBase);
     ctx.font = F(ns);
     ctx.direction = "ltr"; ctx.textAlign = "right";
-    heavy(num, right - labelW, numBase);
+    // الأرقام من غير خط أسود حواليها، باش الفراغ اللي داخل 6 و8 و0 يقعد مفتوح في الطابعة
+    ctx.fillText(num, right - labelW, numBase);
     ctx.direction = "rtl";
   }
   // أبيض وأسود صافي للطابعة الحرارية
