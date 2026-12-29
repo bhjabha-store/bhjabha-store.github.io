@@ -5306,6 +5306,7 @@ function renderPendingPage(){
 
     <div class="section">
       <div class="section-title">🏙 الفواتير المعلقة — طرابلس (${pendingList.filter(i=>i.cityGroup==="tripoli").length})</div>
+      ${stickersBulkBtn(pendingList, "طباعة كل الستيكرات")} ${stickersBulkBtn(pendingList.filter(i=>i.cityGroup==="tripoli"), "ستيكرات طرابلس")}
       <div class="table-wrap" style="max-height:420px;">
         <table><thead><tr><th>الفاتورة</th><th>التاريخ</th><th>الهاتف</th><th>المدينة</th><th>العنوان</th><th>عدد القطع</th><th>الإجمالي</th><th>الحالة</th><th>الأصناف</th><th></th></tr></thead>
         <tbody>${pendingRowsTripoli}</tbody></table>
@@ -5313,6 +5314,7 @@ function renderPendingPage(){
     </div>
     <div class="section">
       <div class="section-title">🚚 الفواتير المعلقة — شركات التوصيل (${pendingList.filter(i=>i.cityGroup==="other").length})</div>
+      ${stickersBulkBtn(pendingList.filter(i=>i.cityGroup==="other"), "ستيكرات شركات التوصيل")}
       <div class="table-wrap" style="max-height:420px;">
         <table><thead><tr><th>الفاتورة</th><th>التاريخ</th><th>الهاتف</th><th>المدينة</th><th>العنوان</th><th>عدد القطع</th><th>الإجمالي</th><th>الحالة</th><th>الأصناف</th><th></th></tr></thead>
         <tbody>${pendingRowsOther}</tbody></table>
