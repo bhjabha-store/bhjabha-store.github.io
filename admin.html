@@ -1996,7 +1996,12 @@ function drawInvoiceStickerCanvas(inv){
   // النص في النص: كود الشحنة (شركات التوصيل)، المدينة والمنطقة، وباقي العنوان — بأكبر حجم يعبّي المساحة
   const code = inv.cityGroup==="other" ? (String(inv.shipCode||"").trim() || String(inv.phone1||"").trim()) : "";
   const loc = invoiceLocationLabels(inv);
-  const full = String(loc.address||"").trim();
+  let full = String(loc.address||"").trim();
+  // شركات التوصيل: لو العنوان يبدا باسم المدينة، ما نعاودوهاش (بنغازي - بنغازي)
+  if(isCompany && loc.city && loc.city!=="-" && full.indexOf(loc.city)===0){
+    const after = full.slice(loc.city.length).replace(/^[\s\-–—،,]+/, "").trim();
+    if(after) full = after;
+  }
   const cut = full.indexOf(" - ");
   const zonePart = cut>0 ? full.slice(0,cut).trim() : "";
   const rest0 = (cut>0 ? full.slice(cut+3) : full).trim();
