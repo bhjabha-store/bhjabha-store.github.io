@@ -1969,7 +1969,7 @@ function drawInvoiceStickerCanvas(inv){
   // فوق: لوقو كبير + «متجر بحجابها» بأكبر حجم يدخل
   const title = "متجر بحجابها";
   const logoSize = isCompany ? 112 : 142, gap = 2;
-  let ts = 72; while(ts>32 && wOf(title, ts) > width - logoSize - gap) ts -= 2;
+  let ts = isCompany ? 54 : 58; while(ts>32 && wOf(title, ts) > width - logoSize - gap) ts -= 2;
   const tw = wOf(title, ts);
   const logo = stickerLogoImage();
   if(logo.complete && logo.naturalWidth){
@@ -1991,7 +1991,7 @@ function drawInvoiceStickerCanvas(inv){
 
   // تحت (طرابلس بس): «فاتورة رقم» والرقم كبير
   const ls = 36, labelW = wOf(label + " ", ls);
-  let ns = 92; while(ns>40 && wOf(num, ns) > width - labelW) ns -= 2;
+  let ns = 78; while(ns>40 && wOf(num, ns) > width - labelW) ns -= 2;
 
   // النص في النص: كود الشحنة (شركات التوصيل)، المدينة والمنطقة، وباقي العنوان — بأكبر حجم يعبّي المساحة
   const code = inv.cityGroup==="other" ? (String(inv.shipCode||"").trim() || String(inv.phone1||"").trim()) : "";
@@ -2041,7 +2041,7 @@ function drawInvoiceStickerCanvas(inv){
       addrRows.forEach(r=>{ r.z = Math.max(32, Math.round(r.z*0.85)); });
       fixedH = Math.round(lz*1.18) + addrRows.reduce((s,r)=>s + Math.round(r.z*1.18), 0);
     }
-    let cz = Math.min(84, Math.floor((avail - fixedH)/1.18)); while(cz>30 && wOf(code, cz) > width) cz -= 2;
+    let cz = Math.min(70, Math.floor((avail - fixedH)/1.18)); while(cz>30 && wOf(code, cz) > width) cz -= 2;
     rows.push({t:cl, z:lz}, {t:code, z:cz}, ...addrRows);
     p = {rows, h: fixedH + Math.round(cz*1.18)};
   } else {
