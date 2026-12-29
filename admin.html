@@ -6528,7 +6528,7 @@ async function uploadOnlineImage(catId, inputEl){
   const file = inputEl.files && inputEl.files[0];
   if(!file) return;
   try{
-    const dataUri = await resizeImageFile(file, 900, 0.75);
+    const dataUri = await resizeImageFile(file, 1080, 0.85); // 1080 باش الشعار الصغير في الصورة يقعد واضح
     setOnlineImageUrl(catId, dataUri);
   }catch(e){
     alert("تعذّر معالجة الصورة: " + (e && e.message ? e.message : e));
@@ -6539,7 +6539,7 @@ async function uploadColorImage(catId, color, inputEl){
   const file = inputEl.files && inputEl.files[0];
   if(!file) return;
   try{
-    const dataUri = await resizeImageFile(file, 700, 0.75);
+    const dataUri = await resizeImageFile(file, 1080, 0.85); // 1080 باش الشعار الصغير في الصورة يقعد واضح
     setColorImage(catId, color, dataUri);
   }catch(e){
     alert("تعذّر معالجة الصورة: " + (e && e.message ? e.message : e));
