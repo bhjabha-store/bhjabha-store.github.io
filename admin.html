@@ -250,7 +250,7 @@ details ul{margin:6px 0 0;padding-right:16px;font-size:12px;color:var(--muted);}
 </head>
 <body>
 <div class="mobile-topbar">
-  <div class="hamburger" onclick="toggleSidebar()">☰</div>
+  <div class="hamburger" onclick="toggleSidebar()" style="position:relative;">☰<span id="hamburgerBadge" class="nav-badge" style="display:none;position:absolute;top:-6px;left:-10px;margin:0;"></span></div>
   <div class="mt-title"><img src="invoice-logo.png" alt="" width="26" height="26" style="width:26px;height:26px;border-radius:50%;vertical-align:middle;margin-left:6px;">منظومة بحجابها</div>
 </div>
 <div id="sidebarOverlay" onclick="closeSidebar()"></div>
@@ -2755,15 +2755,36 @@ const NAV = [
   {id:"backups", label:"🗄 النسخ الاحتياطي", icon:"🗄"},
   {id:"customers", label:"👥 الزبائن", icon:"👥"},
 ];
+// تحديثات المندوبين اللي ما تشافتش: كل تسليم أو تسوية أو «ما ردش الزبون» أو إلغاء يعلّم الفاتورة «جديد»
+// (محفوظة في البيانات باش تبان في كل الأجهزة)، وتنمسح كي تفتح صفحتها
+let courierSeenThisVisit = new Set();
+function courierNewList(stage){ return (state.pendingInvoices||[]).filter(i=>i.courierNew && (i.status==="pending"||i.status==="shortage") && i.deliveryStage===stage); }
+function totalAlertsCount(){ return unseenStoreOrders().length + courierNewList("delivered").length + courierNewList("in_delivery").length; }
 function navBadge(id){
-  if(id!=="storeOrders") return ""; // الرقم الأحمر على «فواتير مبدئية من المتجر» فقط
-  const n = unseenStoreOrders().length;
-  return n ? `<span class="nav-badge" title="طلبات من المتجر لم تُفتح بعد">${n}</span>` : "";
+  let n = 0, title = "";
+  if(id==="storeOrders"){ n = unseenStoreOrders().length; title = "طلبات من المتجر لم تُفتح بعد"; }
+  else if(id==="delivered"){ n = courierNewList("delivered").length; title = "تسليمات وتسويات جديدة من المندوبين"; }
+  else if(id==="inDelivery"){ n = courierNewList("in_delivery").length; title = "إشعارات جديدة من المندوبين (ما ردش الزبون / إلغاء)"; }
+  return n ? `<span class="nav-badge" title="${title}">${n}</span>` : "";
+}
+function courierNewTag(inv){
+  return (inv.courierNew || courierSeenThisVisit.has(inv.id)) ? '<span class="tag" style="background:#D93636;color:#fff;">جديد من المندوب</span> ' : "";
 }
 function updateTitleBadge(){
-  const n = unseenStoreOrders().length;
+  const n = totalAlertsCount();
   const base = document.title.replace(/^\(\d+\)\s*/, "");
   document.title = n ? `(${n}) ${base}` : base;
+  // الرقم الأحمر على زر القائمة في الموبايل، باش يبان من غير ما تفتح القائمة
+  const hb = document.getElementById("hamburgerBadge");
+  if(hb){ hb.textContent = n ? String(n) : ""; hb.style.display = n ? "inline-flex" : "none"; }
+}
+function markCourierSeen(stage){
+  if(currentRole==="viewer") return;
+  const list = courierNewList(stage);
+  if(!list.length) return;
+  list.forEach(i=>{ courierSeenThisVisit.add(i.id); i.courierNew = false; });
+  saveState();
+  renderSidebar(); updateTitleBadge();
 }
 function toggleFamily(id){ openFamilies[id] = !openFamilies[id]; renderSidebar(); }
 function toggleSub(id){ openSubs[id] = !openSubs[id]; renderSidebar(); }
@@ -2829,6 +2850,7 @@ function clearPendingFormState(){
   resolveDraftItems = []; resolveDraftPayments = [];
 }
 function goTo(view){
+  if(view!==currentView) courierSeenThisVisit = new Set();
   if(confirmingStoreOrderId && view!=="pending"){ confirmingStoreOrderId = null; pdDraftItems = []; } // ترك تأكيد طلب المتجر بدون حفظ: يرجع الطلب محجوزاً كما كان
   currentView=view;
   if(view!=="products") currentCatId=null;
@@ -2843,6 +2865,8 @@ function render(){
   try{ renderCore(); } finally{ _ri = null; }
   updateTitleBadge();
   if(currentView==="storeOrders") markStoreOrdersSeen();
+  if(currentView==="delivered") markCourierSeen("delivered");
+  if(currentView==="inDelivery") markCourierSeen("in_delivery");
 }
 // لما تتعاد رسمة الصفحة والمستخدم يكتب في خانة (بحث أو غيرها)، الخانة نفسها ما تتبدلش:
 // نبدلوا كل شي حواليها ونخلوها هي في بلاصتها، باش الكيبورد ما يتسكرش وما يضيعش اللي مكتوب
@@ -5199,7 +5223,8 @@ function renderPendingPage(){
       <td>${fmtNum(qty)}</td><td>${fmt(inv.totalAmount)}${prepaidCellHtml(inv)}</td><td>${statusTag(inv.status)}</td>
       <td><details><summary>عرض (${inv.items.length})</summary><ul>${itemsHtml}</ul></details></td>
       <td style="display:flex;gap:6px;flex-wrap:wrap;">${actionBtn}<button class="btn ghost" onclick="startPrepayment('${inv.id}')">💳 دفعة مقدمة</button><button class="btn ghost viewer-safe" onclick="editPendingInvoice('${inv.id}')">✎ تعديل</button><button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost viewer-safe" onclick="openStickerForInvoice('${inv.id}')">🏷 طباعة ستيكر</button><button class="btn ghost viewer-safe" onclick="deletePendingInvoice('${inv.id}')">حذف</button></td></tr>`,
-      { style: inv.status==='shortage'?'background:var(--danger-soft);':'', extra: inv.status==='shortage'?'<span style="color:var(--danger);font-weight:700;">⚠ نواقص</span> ':'', right: fmt(inv.totalAmount) });
+      { style: inv.status==='shortage'?'background:var(--danger-soft);':'', extra: inv.status==='shortage'?'<span style="color:var(--danger);font-weight:700;">⚠ نواقص</span> ':'', right: fmt(inv.totalAmount),
+        action: actionBtn.replace('onclick="', 'onclick="event.stopPropagation();') });
   }).join("") || `<tr><td colspan="10" class="empty-row">لا توجد فواتير معلقة في هذا التصنيف</td></tr>`;
   const pendingRowsTripoli = buildPendingRows(pendingList.filter(i=>i.cityGroup==="tripoli"));
   const pendingRowsOther = buildPendingRows(pendingList.filter(i=>i.cityGroup==="other"));
@@ -5327,7 +5352,9 @@ function collapsibleInvRow(inv, idx, colspan, fullRowHtml, opts){
   opts = opts || {};
   const style = opts.style || "";
   if(adminExpandedInv !== inv.id){
-    return `<tr class="inv-collapsed" style="cursor:pointer;${style}" onclick="toggleAdminInv('${inv.id}')"><td colspan="${colspan}" style="white-space:normal;line-height:1.9;">${invCollapsedSummary(inv, idx, opts.extra)} <span style="float:left;color:var(--muted);">${opts.right||""} ▼</span></td></tr>`;
+    // زر الإجراء الرئيسي (مثلاً «تحويل للتوصيل») يبان في السطر المسكّر، من غير ما تفتح الفاتورة
+    const action = opts.action ? ` <span style="display:inline-block;margin-inline-start:6px;">${opts.action}</span>` : "";
+    return `<tr class="inv-collapsed" style="cursor:pointer;${style}" onclick="toggleAdminInv('${inv.id}')"><td colspan="${colspan}" style="white-space:normal;line-height:1.9;">${invCollapsedSummary(inv, idx, opts.extra)}${action} <span style="float:left;color:var(--muted);">${opts.right||""} ▼</span></td></tr>`;
   }
   return `<tr style="cursor:pointer;background:var(--wine-soft);" onclick="toggleAdminInv('${inv.id}')"><td colspan="${colspan}" style="white-space:normal;">${invCollapsedSummary(inv, idx, opts.extra)} <span style="float:left;font-weight:700;">▲ إخفاء</span></td></tr>${fullRowHtml}`;
 }
@@ -5370,11 +5397,11 @@ function renderInDeliveryPage(){
         ? `<button class="btn gold viewer-safe" onclick="startCourierManualSettle('${inv.id}')">📝 تسجيل التسليم يدوياً</button><button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost viewer-safe" onclick="openStickerForInvoice('${inv.id}')">🏷 طباعة ستيكر</button><button class="btn ghost" onclick="undoAssignCourier('${inv.id}')">↩ إلغاء التحويل</button><button class="btn ghost" onclick="cancelOrder('${inv.id}')" style="color:var(--danger);border-color:var(--danger);">❌ إلغاء الطلبية</button>`
         : `<button class="btn gold viewer-safe" onclick="startResolvePending('${inv.id}')">✅ تسوية</button><button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost viewer-safe" onclick="openStickerForInvoice('${inv.id}')">🏷 طباعة ستيكر</button><button class="btn ghost" onclick="undoAssignCourier('${inv.id}')">↩ إلغاء التحويل</button><button class="btn ghost" onclick="cancelOrder('${inv.id}')" style="color:var(--danger);border-color:var(--danger);">❌ إلغاء الطلبية</button>`));
     return collapsibleInvRow(inv, idx, showCourierName?9:8, `
-    <tr style="${nonReceipt?statusColorStyle('red'):''}"><td><span class="invoice-badge">${cityGroupLabel(inv.cityGroup)} #${inv.number}</span>${chatCellHtml(inv)}${shipCodeHtml(inv)}${shipCodeMissingTag(inv)}</td><td>${fmtDate(inv.date)}</td><td>${phonesCellHtml(inv)}</td>
+    <tr style="${nonReceipt?statusColorStyle('red'):''}"><td><span class="invoice-badge">${cityGroupLabel(inv.cityGroup)} #${inv.number}</span> ${courierNewTag(inv)}${chatCellHtml(inv)}${shipCodeHtml(inv)}${shipCodeMissingTag(inv)}</td><td>${fmtDate(inv.date)}</td><td>${phonesCellHtml(inv)}</td>
       ${nameCell}<td>${esc(loc.city)}</td><td>${esc(loc.address)}</td>
       <td>${fmtNum(qty)}</td><td>${fmt(inv.totalAmount)}${prepaidCellHtml(inv)}</td>
       <td style="display:flex;flex-direction:column;align-items:flex-start;gap:6px;">${returnBadge}<div style="display:flex;gap:6px;flex-wrap:wrap;">${actionButtons}</div></td></tr>`,
-      { style: nonReceipt?statusColorStyle('red'):'', extra: (nonReceipt?'<span style="color:var(--danger);font-weight:700;">🔴 لم يستلم</span> ':'') + shipCodeMissingTag(inv), right: fmt(inv.totalAmount) });
+      { style: nonReceipt?statusColorStyle('red'):'', extra: courierNewTag(inv) + (nonReceipt?'<span style="color:var(--danger);font-weight:700;">🔴 لم يستلم</span> ':'') + shipCodeMissingTag(inv), right: fmt(inv.totalAmount) });
   }).join("") || `<tr><td colspan="10" class="empty-row">لا توجد طلبيات في هذا التصنيف</td></tr>`;
 
   const tableHead = `<tr><th>الفاتورة</th><th>التاريخ</th><th>الهاتف</th><th>المدينة</th><th>العنوان</th><th>عدد القطع</th><th>الإجمالي</th><th></th></tr>`;
@@ -5433,11 +5460,11 @@ function renderDeliveredPage(){
       <button class="btn ghost viewer-safe" onclick="printPendingInvoice('${inv.id}')">🖨 طباعة</button><button class="btn ghost viewer-safe" onclick="openStickerForInvoice('${inv.id}')">🏷 طباعة ستيكر</button>
       <button class="btn ghost" onclick="cancelOrder('${inv.id}')" style="color:var(--danger);border-color:var(--danger);">❌ إلغاء الطلبية</button>`;
     return collapsibleInvRow(inv, idx, showCourierName?10:9, `
-    <tr style="${statusColorStyle(color)}"><td><span class="invoice-badge">${cityGroupLabel(inv.cityGroup)} #${inv.number}</span> ${statusBadge}${chatCellHtml(inv)}${shipCodeHtml(inv)}</td><td>${fmtDate(inv.date)}</td>
+    <tr style="${statusColorStyle(color)}"><td><span class="invoice-badge">${cityGroupLabel(inv.cityGroup)} #${inv.number}</span> ${courierNewTag(inv)}${statusBadge}${chatCellHtml(inv)}${shipCodeHtml(inv)}</td><td>${fmtDate(inv.date)}</td>
       ${nameCell}<td>${esc(loc.city)}</td><td>${esc(loc.address)}</td>
       <td>${fmtNum(soldQty)}</td><td>${fmt(cr ? cr.items.reduce((s,it)=>s+(it.price*it.soldQty),0) : 0)}</td><td>${cr ? esc(paymentsSummary(cr.payments)) : "-"}</td><td>${cr ? fmt(cr.deliveryPriceFinal||0) : "-"}</td>
       <td style="display:flex;gap:6px;flex-wrap:wrap;align-items:flex-start;">${actionButtons}</td></tr>`,
-      { style: statusColorStyle(color), extra: statusBadge ? statusBadge+" " : "", right: fmt(cr ? cr.items.reduce((s,it)=>s+(it.price*it.soldQty),0) : 0) });
+      { style: statusColorStyle(color), extra: courierNewTag(inv) + (statusBadge ? statusBadge+" " : ""), right: fmt(cr ? cr.items.reduce((s,it)=>s+(it.price*it.soldQty),0) : 0) });
   }).join("") || `<tr><td colspan="11" class="empty-row">لا توجد طلبيات في هذا التصنيف</td></tr>`;
 
   const tableHeadNoName = `<tr><th>الفاتورة</th><th>التاريخ</th><th>المدينة</th><th>العنوان</th><th>عدد القطع المُباعة</th><th>المبلغ</th><th>طريقة الدفع</th><th>قيمة التوصيل</th><th></th></tr>`;
@@ -6409,7 +6436,7 @@ async function syncCourierSettlements(silent){
     for(const row of (data||[])){
       const sd = row.settlement_data || {};
       const target = state.pendingInvoices.find(i=>i.id===row.invoice_id);
-      if(target && target.lastCourierActionId!==row.id){ target.lastCourierActionId = row.id; markCount++; }
+      if(target && target.lastCourierActionId!==row.id){ target.lastCourierActionId = row.id; target.courierNew = true; markCount++; }
       if(sd.cancelled){
         const inv = state.pendingInvoices.find(i=>i.id===row.invoice_id && i.deliveryStage==="delivered");
         if(inv){
@@ -6449,6 +6476,7 @@ async function syncCourierSettlements(silent){
       await supabaseClient.from("courier_settlements").update({status:"processed"}).eq("id", id);
     }
     if(appliedCount>0 || markCount>0){ await autoPublishCourierInvoices(); }
+    if(markCount>0) announceCourierUpdates(markCount);
     render();
     if(!silent) alert(appliedCount>0 ? `تم استلام ${appliedCount} تحديث جديد من المندوبين ✅` : "لا توجد تحديثات جديدة من المندوبين حالياً");
   }catch(e){
@@ -6570,6 +6598,18 @@ function playOrderSound(){
     setTimeout(()=>{ try{ ctx.close(); }catch(e){} }, 1500);
   }catch(e){}
 }
+function announceCourierUpdates(n){
+  playOrderSound();
+  const old = document.getElementById("courierUpdateToast"); if(old) old.remove();
+  const t = document.createElement("div");
+  t.id = "courierUpdateToast"; t.className = "store-order-toast"; t.style.bottom = "84px";
+  const dn = courierNewList("delivered").length, idn = courierNewList("in_delivery").length;
+  const target = dn ? "delivered" : "inDelivery";
+  t.textContent = `📦 ${n===1 ? "تحديث جديد" : n+" تحديثات جديدة"} من المندوبين — اضغط للفتح`;
+  t.onclick = ()=>{ t.remove(); goTo(target); };
+  document.body.appendChild(t);
+  setTimeout(()=>{ if(t.parentNode) t.remove(); }, 20000);
+}
 function announceNewStoreOrders(n){
   playOrderSound();
   if(currentView==="storeOrders") return;
@@ -6633,7 +6673,7 @@ async function catchUpCourierReturns(){
       if(inv){
         const newReason = row.returned ? (row.delivery_fee_note || "عدم استلام الزبون") : "";
         if(inv.nonReceiptReason !== newReason){ inv.nonReceiptReason = newReason; changed = true; }
-        if(inv.lastCourierActionId !== row.id){ inv.lastCourierActionId = row.id; changed = true; }
+        if(inv.lastCourierActionId !== row.id){ inv.lastCourierActionId = row.id; inv.courierNew = true; changed = true; }
       }
     });
     if(changed){ await saveState(); render(); await autoPublishCourierInvoices(); }
@@ -6649,6 +6689,7 @@ function setupCourierReturnsRealtime(){
         const inv = state.pendingInvoices.find(i=>i.id===row.invoice_id);
         if(inv){
           inv.nonReceiptReason = row.returned ? (row.delivery_fee_note || "عدم استلام الزبون") : "";
+          if(inv.lastCourierActionId !== row.id){ inv.courierNew = true; announceCourierUpdates(1); }
           inv.lastCourierActionId = row.id;
           logActivity(`${row.returned?"إشعار عدم استلام الزبون":"إلغاء إشعار عدم الاستلام"} من المندوب للفاتورة #${inv.number}`);
           saveState();
