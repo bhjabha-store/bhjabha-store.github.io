@@ -5357,7 +5357,7 @@ function collapsibleInvRow(inv, idx, colspan, fullRowHtml, opts){
     return `<tr class="inv-collapsed" style="cursor:pointer;${style}" onclick="toggleAdminInv('${inv.id}')"><td colspan="${colspan}" style="white-space:normal;line-height:1.9;">${invCollapsedSummary(inv, idx, opts.extra)}${action} <span style="float:left;color:var(--muted);">${opts.right||""} ▼</span></td></tr>`;
   }
   // الشريط اللي فوق الفاتورة المفتوحة: بنفسجي فاتح هلبة من لون المتجر، باش ما يتلخبطش مع الإشعار الأحمر
-  return `<tr style="cursor:pointer;background:#F3E8F0;" onclick="toggleAdminInv('${inv.id}')"><td colspan="${colspan}" style="white-space:normal;">${invCollapsedSummary(inv, idx, opts.extra)} <span style="float:left;font-weight:700;">▲ إخفاء</span></td></tr>${fullRowHtml}`;
+  return `<tr style="cursor:pointer;background:#E6DCF5;" onclick="toggleAdminInv('${inv.id}')"><td colspan="${colspan}" style="white-space:normal;">${invCollapsedSummary(inv, idx, opts.extra)} <span style="float:left;font-weight:700;">▲ إخفاء</span></td></tr>${fullRowHtml}`;
 }
 /* يجمع الطلبيات حسب اسم المندوب/الشركة: كل اسم وتحته طلبياته */
 function groupInvoicesByCourier(list){
