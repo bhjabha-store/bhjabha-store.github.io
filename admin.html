@@ -2000,7 +2000,7 @@ function drawInvoiceStickerCanvas(inv){
   // شركات التوصيل: لو العنوان يبدا باسم المدينة، ما نعاودوهاش (بنغازي - بنغازي)
   if(isCompany && loc.city && loc.city!=="-" && full.indexOf(loc.city)===0){
     const after = full.slice(loc.city.length).replace(/^[\s\-–—،,]+/, "").trim();
-    if(after) full = after;
+    full = after; // لو العنوان هو المدينة بس، تطلع المدينة مرة وحدة وبس
   }
   const cut = full.indexOf(" - ");
   const zonePart = cut>0 ? full.slice(0,cut).trim() : "";
