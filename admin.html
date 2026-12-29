@@ -1635,7 +1635,7 @@ function invoiceReturnNote(inv){
 function phoneCopyBtnHtml(phone){
   const ph = String(phone||"").trim();
   if(!ph || ph==="-") return "";
-  return ` <button class="btn ghost viewer-safe no-print phone-copy" data-html2canvas-ignore="true" onclick="event.stopPropagation();copyPhoneNumber('${esc(ph).replace(/'/g,"")}')">📋 نسخ</button>`;
+  return ` <button class="btn ghost viewer-safe no-print phone-copy" data-html2canvas-ignore="true" data-phone="${esc(ph)}" onclick="event.stopPropagation();copyPhoneNumber(this.dataset.phone)">📋 نسخ</button>`;
 }
 function copyPhoneNumber(phone){
   copyTextSilent(phone);
