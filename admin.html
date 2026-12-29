@@ -2007,13 +2007,14 @@ function drawInvoiceStickerCanvas(inv){
     // «كود الشحنة» في سطر، وتحته الكود (ولو ما فيش كود، «رقم الهاتف» وتحته الرقم)
     if(code){ const cl = String(inv.shipCode||"").trim() ? "كود الشحنة" : "رقم الهاتف"; let lz = Math.round(50*f); while(lz>20 && wOf(cl, lz) > width) lz -= 2; rows.push({t:cl, z:lz}); }
     if(code){ let z = Math.round(80*f); while(z>26 && wOf(code, z) > width) z -= 2; rows.push({t:code, z}); }
-    let hz = Math.round((code?44:52)*f); while(hz>22 && wOf(head, hz) > width) hz -= 2; rows.push({t:head, z:hz});
+    // المدينة والمنطقة والعنوان: أصغر شوية ومن غير خط أسود حواليهم، باش الحروف تقعد مفرّقة في الطابعة
+    let hz = Math.min(48, Math.round((code?44:52)*f)); while(hz>22 && wOf(head, hz) > width) hz -= 2; rows.push({t:head, z:hz, plain:true});
     if(rest){
       // المنطقة (السطر التاني) بنفس حجم سطر المدينة، باش ما تطلعش باهتة
       let rz = hz; ctx.font = F(rz); if(stickerWrapLines(ctx, rest, width, 3).length > (code ? 1 : 2)) rz = Math.round(hz*0.85);
       ctx.font = F(rz);
       const lines = stickerWrapLines(ctx, rest, width, code ? 1 : 2);
-      lines.forEach(l=>rows.push({t:l, z:rz}));
+      lines.forEach(l=>rows.push({t:l, z:rz, plain:true}));
     }
     const h = rows.reduce((s,r)=>s + Math.round(r.z*1.18), 0);
     return {rows, h};
@@ -2029,11 +2030,11 @@ function drawInvoiceStickerCanvas(inv){
     let lz = 44; while(lz>30 && wOf(cl, lz) > width) lz -= 2;
     const addrRows = [];
     const one = rest ? `${head} - ${rest}` : head;
-    let oz = 46; while(oz>38 && wOf(one, oz) > width) oz -= 2;
-    if(wOf(one, oz) <= width) addrRows.push({t:one, z:oz});
+    let oz = 42; while(oz>34 && wOf(one, oz) > width) oz -= 2;
+    if(wOf(one, oz) <= width) addrRows.push({t:one, z:oz, plain:true});
     else {
-      let hz = 44; while(hz>30 && wOf(head, hz) > width) hz -= 2; addrRows.push({t:head, z:hz});
-      if(rest){ let rz = 42; while(rz>30 && wOf(rest, rz) > width) rz -= 2; ctx.font = F(rz); addrRows.push({t:stickerWrapLines(ctx, rest, width, 1)[0], z:rz}); }
+      let hz = 40; while(hz>30 && wOf(head, hz) > width) hz -= 2; addrRows.push({t:head, z:hz, plain:true});
+      if(rest){ let rz = 38; while(rz>30 && wOf(rest, rz) > width) rz -= 2; ctx.font = F(rz); addrRows.push({t:stickerWrapLines(ctx, rest, width, 1)[0], z:rz, plain:true}); }
     }
     let fixedH = Math.round(lz*1.18) + addrRows.reduce((s,r)=>s + Math.round(r.z*1.18), 0);
     // الكود لازم يقعد هو الكبير: لو المساحة ضيقة، نصغّروا سطور العنوان شوية (مش أقل من 32)
