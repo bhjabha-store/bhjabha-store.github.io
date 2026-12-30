@@ -191,6 +191,12 @@ tbody tr:hover{background:#F3EEE3;}
 .acc-cash{background:linear-gradient(135deg,#8A6A2E,#A9793B);}
 .acc-card{background:linear-gradient(135deg,#1F4842,#2F5D57);}
 .acc-transfers{background:linear-gradient(135deg,#5C1F30,#7C2D42);}
+.usd-cash{background:linear-gradient(135deg,#1F5E45,#2E7D5B);}
+.usd-card{background:linear-gradient(135deg,#24584F,#3A7F72);}
+.usd-meta{background:linear-gradient(135deg,#2D4F73,#3F6C99);}
+.usd-box .acc-balance-row{margin-bottom:10px;}
+.usd-summary{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;margin-bottom:10px;}
+.usd-btns{display:flex;flex-wrap:wrap;gap:8px;}
 .ledger-flow{font-weight:800;}
 .ledger-flow.pos{color:var(--teal);} .ledger-flow.neg{color:var(--danger);}
 .invoice-badge{display:inline-block;background:var(--ink);color:#fff;font-weight:800;font-size:11px;padding:3px 10px;border-radius:6px;}
@@ -1031,6 +1037,7 @@ async function finishLoadState(){
   if(!state.nextPurchaseInvoiceNo) state.nextPurchaseInvoiceNo = 1;
   if(!state.pendingInvoices) state.pendingInvoices = [];
   if(!state.internalTransfers) state.internalTransfers = [];
+  ensureUsdState(); // خزينة الدولار
   if(!state.deliveryZones) state.deliveryZones = [];
   if(!state.customerNotes) state.customerNotes = {}; // ملاحظات صاحب المتجر على الزبونات (المفتاح: p:رقم ولا u:يوزر)
   // إصلاح دفعات "حوالة" القادمة من بوابة المندوبين باسم خاطئ (transfer بدل transfers)
@@ -2732,7 +2739,7 @@ function accountBalance(key){
   if(key==="cash"){ manual = sumBy(acc.income,"amount") - sumBy(acc.fees,"amount"); }
   else if(key==="card"){ manual = sumBy(acc.income,"amount") - sumBy(acc.fees,"amount"); }
   else if(key==="transfers"){ manual = sumBy(acc.orders,"amount") + sumBy(acc.income,"amount") - sumBy(acc.outgoing,"amount") - sumBy(acc.fees,"amount"); }
-  const flow = invoiceFlowForAccount(key) + prepaymentsFlowForAccount(key) + expensesFlowForAccount(key) + cashWithdrawnFlowForAccount(key) + deliveryFlowForAccount(key) + internalTransferFlowForAccount(key);
+  const flow = invoiceFlowForAccount(key) + prepaymentsFlowForAccount(key) + expensesFlowForAccount(key) + cashWithdrawnFlowForAccount(key) + deliveryFlowForAccount(key) + internalTransferFlowForAccount(key) + usdFlowForAccount(key);
   return (acc.base.opening||0) + manual + flow;
 }
 function accountLedger(key){
@@ -2794,6 +2801,7 @@ function accountLedger(key){
     if(t.fromAccount===key) push(t.date, `تحويل إلى ${ACCOUNT_LABELS[t.toAccount]}${t.notes?": "+t.notes:""}`, -(Number(t.amount)||0));
     if(t.toAccount===key) push(t.date, `تحويل من ${ACCOUNT_LABELS[t.fromAccount]}${t.notes?": "+t.notes:""}`, Number(t.amount)||0);
   });
+  usdLedgerItemsForAccount(key).forEach(x=>items.push(x)); // شراء وبيع الدولار
   items.sort((a,b)=> (isOddDate(b.date)-isOddDate(a.date)) || (b.date||"").localeCompare(a.date||""));
   return items;
 }
@@ -2805,6 +2813,387 @@ function cashWithdrawnRemaining(){
   const repaid = a.base.repaid + sumBy(a.repayments,"amount");
   return {withdrawn, repaid, remaining: withdrawn-repaid};
 }
+
+/* ==================== خزينة الدولار ==================== */
+/* الدولار يتعامل كأنه بضاعة في المخزن، مش مصروف:
+   - الشراء: يطلع دينار من حساب (كاش/بطاقة/حوالات) ويدخل دولار. ما فيه حتى مصروف.
+   - التحويل بين خانات الدولار (كاش/بطاقة/ميتا): ينقل الرصيد بس، التكلفة ما تتغيرش.
+   - الصرف (إعلان، عمولة...): يتسجل مصروف مشروع بالدينار = الدولار × متوسط سعر الشراء.
+   - البيع: يدخل دينار، والدولار يطلع بالمتوسط، والفرق ربح/خسارة صرف في أرباح الشهر.
+   - الرصيد الافتتاحي تكلفته صفر (انحسب مصروف قبل)، ويتصرف هو الأول قبل أي دولار جديد.
+   متوسط واحد لكل الدولار. كل شي ينحسب من الأول من قائمة الحركات، فحذف حركة يعاود الحساب وحده.
+   مصروف الدولار ينحفظ في المصروفات بحساب "usd" (ما يلمسش أرصدة الدينار)، باش تقرير تيليجرام والأرباح يشوفوه. */
+const USD_ACCOUNTS = { cash:"كاش دولار", card:"بطاقة دولار", meta:"حساب ميتا الإعلاني" };
+const USD_SPEND_TYPES = ["إعلانات ميتا","عمولة أو رسوم بالدولار","اشتراك","مصروف آخر","سحب شخصي"];
+const USD_PERSONAL_TYPE = "سحب شخصي";
+const USD_DEFAULT_START = "2027-01-01";
+let usdTab = "buy";
+function usdR2(x){ return Math.round((Number(x)||0)*100)/100; }
+function usdR3(x){ return Math.round((Number(x)||0)*1000)/1000; }
+function fmtUsd(n){ return "$" + Number(usdR2(n)).toLocaleString("en-US",{minimumFractionDigits:2, maximumFractionDigits:2}); }
+function fmtRate(n){ return Number(n||0).toLocaleString("en-US",{minimumFractionDigits:3, maximumFractionDigits:3}); }
+function accountLabelAny(a){ return a==="usd" ? "دولار" : (ACCOUNT_LABELS[a||"cash"] || a || "-"); }
+function ensureUsdState(){
+  if(!state.usd || typeof state.usd!=="object") state.usd = {};
+  const u = state.usd;
+  if(!u.startDate) u.startDate = USD_DEFAULT_START;
+  if(!u.opening) u.opening = {cash:0, card:0, meta:0};
+  ["cash","card","meta"].forEach(k=>{ u.opening[k] = usdR2(u.opening[k]); });
+  if(!Array.isArray(u.moves)) u.moves = [];
+  if(u.openingSet===undefined) u.openingSet = false;
+}
+function usdMoveOrder(a,b){ return (a.date||"").localeCompare(b.date||"") || (Number(a.ts)||0)-(Number(b.ts)||0); }
+/* الحساب كله من الأول: الأرصدة، الدولار القديم (تكلفته صفر)، الدولار الجديد وتكلفته، وتكلفة كل صرف/بيع */
+function usdLedger(moves, opening){
+  const u = state.usd || {};
+  moves = (moves || u.moves || []).slice().sort(usdMoveOrder);
+  opening = opening || u.opening || {cash:0,card:0,meta:0};
+  const bal = {cash:usdR2(opening.cash), card:usdR2(opening.card), meta:usdR2(opening.meta)};
+  let oldQty = usdR2(bal.cash + bal.card + bal.meta);
+  let newQty = 0, newCost = 0;
+  const rows = [], errors = [];
+  moves.forEach(m=>{
+    const usd = usdR2(m.usd);
+    const row = {m, cost:0, oldUsed:0, fx:0, lydIn:0, lydOut:0};
+    if(!(usd>0)) errors.push({m, msg:"قيمة الدولار لازم تكون أكبر من صفر"});
+    if(m.kind==="buy"){
+      const paid = usdR3((Number(m.lyd)||0) + (Number(m.fee)||0));
+      bal[m.to] = usdR2(bal[m.to] + usd);
+      newQty = usdR2(newQty + usd);
+      newCost = usdR3(newCost + paid);
+      row.lydOut = paid;
+    } else if(m.kind==="transfer"){
+      if(bal[m.from] < usd - 0.0001) errors.push({m, msg:`رصيد "${USD_ACCOUNTS[m.from]}" ما يكفيش (${fmtUsd(bal[m.from])}) يوم ${m.date}`});
+      bal[m.from] = usdR2(bal[m.from] - usd);
+      bal[m.to] = usdR2(bal[m.to] + usd);
+    } else if(m.kind==="spend" || m.kind==="sell"){
+      if(bal[m.from] < usd - 0.0001) errors.push({m, msg:`رصيد "${USD_ACCOUNTS[m.from]}" ما يكفيش (${fmtUsd(bal[m.from])}) يوم ${m.date}`});
+      bal[m.from] = usdR2(bal[m.from] - usd);
+      const fromOld = Math.min(oldQty, usd);
+      oldQty = usdR2(oldQty - fromOld);
+      const rest = usdR2(usd - fromOld);
+      let cost = 0;
+      if(rest > 0){
+        if(rest >= newQty - 0.0001){ cost = newCost; newQty = 0; newCost = 0; } // آخر دولار جديد ياخذ الدراهم الباقية، باش التكلفة ما تنحرفش
+        else { cost = usdR3(rest * newCost / newQty); newQty = usdR2(newQty - rest); newCost = usdR3(newCost - cost); }
+      }
+      row.oldUsed = usdR2(fromOld);
+      row.cost = usdR3(cost);
+      if(m.kind==="sell"){ row.lydIn = usdR3(m.lyd); row.fx = usdR3(row.lydIn - row.cost); }
+    }
+    rows.push(row);
+  });
+  const total = usdR2(bal.cash + bal.card + bal.meta);
+  return {bal, total, oldQty, newQty, newCost: usdR3(newCost), avg: newQty>0 ? newCost/newQty : 0, rows, errors};
+}
+/* أثر الدولار على حسابات الدينار: الشراء يطلع دينار، والبيع يدخل دينار */
+function usdFlowForAccount(key){
+  if(!state.usd) return 0;
+  let inn = 0, out = 0;
+  state.usd.moves.forEach(m=>{
+    if(m.kind==="buy" && m.lydAccount===key) out += (Number(m.lyd)||0) + (Number(m.fee)||0);
+    if(m.kind==="sell" && m.lydAccount===key) inn += Number(m.lyd)||0;
+  });
+  return inn - out;
+}
+function usdLedgerItemsForAccount(key){
+  const items = [];
+  if(!state.usd) return items;
+  state.usd.moves.forEach(m=>{
+    if(m.kind==="buy" && m.lydAccount===key) items.push({date:m.date, label:`شراء دولار ${fmtUsd(m.usd)} لـ"${USD_ACCOUNTS[m.to]}"${Number(m.fee)?` (مع عمولة ${fmtNum(m.fee)})`:""}`, amount: -((Number(m.lyd)||0)+(Number(m.fee)||0))});
+    if(m.kind==="sell" && m.lydAccount===key) items.push({date:m.date, label:`بيع دولار ${fmtUsd(m.usd)} من "${USD_ACCOUNTS[m.from]}"`, amount: Number(m.lyd)||0});
+  });
+  return items;
+}
+/* ربح/خسارة الصرف من بيع الدولار، حسب الشهر (تدخل في أرباح الشهر بسطر بروحها) */
+function usdFxByMonth(){
+  const out = {};
+  if(!state.usd || !state.usd.moves.length) return out;
+  usdLedger().rows.forEach(r=>{ if(r.m.kind==="sell"){ const k = (r.m.date||"").slice(0,7); out[k] = usdR3((out[k]||0) + r.fx); } });
+  return out;
+}
+function usdFxTotal(){ const f = usdFxByMonth(); return Object.keys(f).reduce((s,k)=>s+f[k],0); }
+/* القيود المربوطة: كل صرف يولّي مصروف مشروع (أو سحب شخصي) بقيمته بالدينار */
+function usdLinkedEntriesFor(ledger){
+  const exp = [], wd = [];
+  ledger.rows.forEach(r=>{
+    const m = r.m;
+    if(m.kind!=="spend") return;
+    const note = `${fmtUsd(m.usd)} من ${USD_ACCOUNTS[m.from]}${r.oldUsed>0?` (منها ${fmtUsd(r.oldUsed)} دولار قديم بدون تكلفة)`:""}${m.notes?" — "+m.notes:""}`;
+    if(m.type===USD_PERSONAL_TYPE) wd.push({date:m.date, amount:r.cost, notes:`دولار: ${note}`, account:"usd", usdMoveId:m.id});
+    else exp.push({date:m.date, type:`دولار: ${m.type||"مصروف"} — ${note}`, amount:r.cost, account:"usd", usdMoveId:m.id});
+  });
+  return {exp, wd};
+}
+function usdIsClosedMonth(date){ return !!(state.closedMonths && state.closedMonths[(date||"").slice(0,7)]); }
+/* يتأكد إن التغيير ما يمسش شهر مثبّت: لا حركة جديدة فيه، ولا تغيير في قيمة مصروف أو فرق صرف فيه */
+function usdClosedMonthProblem(oldLedger, newLedger){
+  const key = r=> r.m.id;
+  const mapOf = l=>{ const o = {}; l.rows.forEach(r=>{ o[key(r)] = r; }); return o; };
+  const a = mapOf(oldLedger), b = mapOf(newLedger);
+  const ids = new Set([...Object.keys(a), ...Object.keys(b)]);
+  for(const id of ids){
+    const ra = a[id], rb = b[id];
+    const r = rb || ra;
+    if(!usdIsClosedMonth(r.m.date)) continue;
+    if(!ra || !rb) return `الحركة بتاريخ ${r.m.date} في شهر مثبّت (${monthLabel(r.m.date.slice(0,7))})`;
+    if(Math.abs(ra.cost - rb.cost) > 0.0005 || Math.abs(ra.fx - rb.fx) > 0.0005) return `التغيير هذا يبدّل قيمة مصروف دولار بتاريخ ${r.m.date} في شهر مثبّت (${monthLabel(r.m.date.slice(0,7))})`;
+  }
+  return "";
+}
+/* يحط القيود المربوطة في المصروفات والمسحوبات (يشيل القديمة ويحط الجديدة بنفس الترتيب) */
+function usdSyncLinked(ledger){
+  const {exp, wd} = usdLinkedEntriesFor(ledger);
+  const ex = state.accounts.expenses.entries;
+  state.accounts.expenses.entries = ex.filter(e=>!e.usdMoveId).concat(exp);
+  const w = state.accounts.cashWithdrawn.withdrawals;
+  state.accounts.cashWithdrawn.withdrawals = w.filter(e=>!e.usdMoveId).concat(wd);
+}
+/* أي تغيير على الخزينة يمر من هنا: يحسب من الأول، يرفض لو فيه رصيد بالسالب أو شهر مثبّت، وبعدين يحفظ */
+function usdApply(newMoves, newOpening, logText){
+  ensureUsdState();
+  const opening = newOpening || state.usd.opening;
+  const newLedger = usdLedger(newMoves, opening);
+  if(newLedger.errors.length){ alert("ما ينفعش:\n" + newLedger.errors[0].msg + "\n\nما تسجّل شي."); return false; }
+  const oldLedger = usdLedger();
+  const closedProblem = usdClosedMonthProblem(oldLedger, newLedger);
+  if(closedProblem){ alert("ما ينفعش: " + closedProblem + ".\n\nأرقام الشهر المثبّت ما تتغيرش. لو لازم، فك تثبيت الشهر من «الأرباح الشهرية» وعاود."); return false; }
+  state.usd.moves = newMoves;
+  state.usd.opening = {cash:usdR2(opening.cash), card:usdR2(opening.card), meta:usdR2(opening.meta)};
+  usdSyncLinked(newLedger);
+  if(logText) logActivity(logText);
+  saveState(); render();
+  return true;
+}
+function usdNewId(){ return "usd_" + Date.now() + Math.random().toString(36).slice(2,6); }
+function usdVal(id){ const el = document.getElementById(id); return el ? el.value : ""; }
+function usdNum(id){ const v = parseFloat(usdVal(id)); return isNaN(v) ? NaN : v; }
+async function usdCheckDate(date){
+  ensureUsdState();
+  if(!(await checkMoneyDate(date))) return false;
+  if(date < state.usd.startDate){ alert(`تاريخ الحركة (${date}) قبل بداية الخزينة (${state.usd.startDate}).\n\nأي دولار قبل البداية يدخل في الرصيد الافتتاحي.`); return false; }
+  if(usdIsClosedMonth(date)){ alert(`شهر ${monthLabel(date.slice(0,7))} مثبّت، وما تنزلش فيه حركات جديدة.`); return false; }
+  return true;
+}
+function openUsd(tab){ usdTab = tab || "buy"; goTo("usd"); }
+function setUsdTab(tab){ usdTab = tab; render(); }
+async function usdSaveOpening(){
+  ensureUsdState();
+  const start = usdVal("usd_op_date") || USD_DEFAULT_START;
+  const op = {cash:usdNum("usd_op_cash"), card:usdNum("usd_op_card"), meta:usdNum("usd_op_meta")};
+  for(const k of ["cash","card","meta"]){ if(isNaN(op[k])) op[k] = 0; if(op[k] < 0){ alert("الرصيد الافتتاحي ما يكونش بالسالب."); return; } }
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(start)){ alert("تاريخ البداية مش صحيح."); return; }
+  const early = state.usd.moves.find(m=>m.date < start);
+  if(early){ alert(`فيه حركة بتاريخ ${early.date} قبل تاريخ البداية الجديد. احذفها أو اختار تاريخ قبلها.`); return; }
+  const msg = `الرصيد الافتتاحي للخزينة من ${start}:\n• ${USD_ACCOUNTS.cash}: ${fmtUsd(op.cash)}\n• ${USD_ACCOUNTS.card}: ${fmtUsd(op.card)}\n• ${USD_ACCOUNTS.meta}: ${fmtUsd(op.meta)}\n\nتكلفته صفر لأنه انحسب مصروف قبل، ويتصرف هو الأول قبل أي دولار جديد.${state.usd.openingSet?"\n\n⚠ هذا تعديل على رصيد افتتاحي محفوظ، والمنظومة حتعاود تحسب كل الحركات.":""}\n\nمتأكد؟`;
+  if(!(await showCustomConfirm(msg))) return;
+  const prevStart = state.usd.startDate, prevSet = state.usd.openingSet;
+  state.usd.startDate = start; state.usd.openingSet = true;
+  const ok = usdApply(state.usd.moves.slice(), op, `رصيد افتتاحي لخزينة الدولار من ${start}: كاش ${fmtUsd(op.cash)}، بطاقة ${fmtUsd(op.card)}، ميتا ${fmtUsd(op.meta)}`);
+  if(!ok){ state.usd.startDate = prevStart; state.usd.openingSet = prevSet; }
+}
+async function usdAddBuy(){
+  const date = usdVal("usd_b_date") || todayStr();
+  const usd = usdR2(usdNum("usd_b_usd")), lyd = usdR3(usdNum("usd_b_lyd"));
+  const feeRaw = usdNum("usd_b_fee"), fee = isNaN(feeRaw) ? 0 : usdR3(feeRaw);
+  const lydAccount = usdVal("usd_b_lydacc"), to = usdVal("usd_b_to"), notes = usdVal("usd_b_notes");
+  if(!(usd>0)){ alert("اكتب قداش دولار شريت."); return; }
+  if(!(lyd>0)){ alert("اكتب قداش دفعت دينار."); return; }
+  if(fee < 0){ alert("العمولة ما تكونش بالسالب."); return; }
+  if(!(await usdCheckDate(date))) return;
+  const paid = usdR3(lyd + fee);
+  if(!(await confirmBalanceAfter(lydAccount, paid))) return;
+  if(!(await showCustomConfirm(`شراء ${fmtUsd(usd)} لـ"${USD_ACCOUNTS[to]}"\nمن حساب "${ACCOUNT_LABELS[lydAccount]}": ${fmtNum(lyd)} د.ل${fee?` + عمولة ${fmtNum(fee)} د.ل = ${fmtNum(paid)} د.ل`:""}\nسعر الدولار بالعمولة: ${fmtRate(paid/usd)} د.ل\n\nهذا تحويل مش مصروف. متأكد؟`))) return;
+  const moves = state.usd.moves.concat([{id:usdNewId(), ts:Date.now(), kind:"buy", date, usd, lyd, fee, lydAccount, to, notes}]);
+  usdApply(moves, null, `شراء ${fmtUsd(usd)} بـ ${fmtNum(paid)} د.ل من "${ACCOUNT_LABELS[lydAccount]}" إلى "${USD_ACCOUNTS[to]}"`);
+}
+async function usdAddTransfer(){
+  const date = usdVal("usd_t_date") || todayStr();
+  const usd = usdR2(usdNum("usd_t_usd")), from = usdVal("usd_t_from"), to = usdVal("usd_t_to"), notes = usdVal("usd_t_notes");
+  if(!(usd>0)){ alert("اكتب قداش دولار."); return; }
+  if(from===to){ alert("اختار خانتين مختلفتين."); return; }
+  if(!(await usdCheckDate(date))) return;
+  const moves = state.usd.moves.concat([{id:usdNewId(), ts:Date.now(), kind:"transfer", date, usd, from, to, notes}]);
+  usdApply(moves, null, `تحويل ${fmtUsd(usd)} من "${USD_ACCOUNTS[from]}" إلى "${USD_ACCOUNTS[to]}"`);
+}
+async function usdAddSpend(fromOverride, usdOverride, typeOverride, notesOverride, dateOverride){
+  const date = dateOverride || usdVal("usd_s_date") || todayStr();
+  const usd = usdR2(usdOverride!==undefined ? usdOverride : usdNum("usd_s_usd"));
+  const from = fromOverride || usdVal("usd_s_from"), type = typeOverride || usdVal("usd_s_type"), notes = notesOverride!==undefined ? notesOverride : usdVal("usd_s_notes");
+  if(!(usd>0)){ alert("اكتب قداش دولار انصرف."); return false; }
+  if(!(await usdCheckDate(date))) return false;
+  const move = {id:usdNewId(), ts:Date.now(), kind:"spend", date, usd, from, type, notes};
+  const PL = usdLedger(state.usd.moves.concat([move]));
+  if(PL.errors.length){ alert("ما ينفعش:\n" + PL.errors[0].msg + "\n\nما تسجّل شي."); return false; }
+  const preview = PL.rows.find(r=>r.m.id===move.id);
+  if(!preview){ return false; }
+  const where = type===USD_PERSONAL_TYPE ? "سحب شخصي (المبلغ المسحوب)" : "مصروف مشروع";
+  if(!(await showCustomConfirm(`صرف ${fmtUsd(usd)} من "${USD_ACCOUNTS[from]}" — ${type}\nيتسجل ${where} بقيمة ${fmtNum(preview.cost)} د.ل${preview.oldUsed>0?`\n(منها ${fmtUsd(preview.oldUsed)} من الدولار القديم بدون تكلفة، لأنه انحسب مصروف قبل)`:""}\n\nمتأكد؟`))) return false;
+  return usdApply(state.usd.moves.concat([move]), null, `صرف ${fmtUsd(usd)} من "${USD_ACCOUNTS[from]}" (${type}) = ${fmtNum(preview.cost)} د.ل`);
+}
+async function usdAddSell(){
+  const date = usdVal("usd_x_date") || todayStr();
+  const usd = usdR2(usdNum("usd_x_usd")), lyd = usdR3(usdNum("usd_x_lyd"));
+  const from = usdVal("usd_x_from"), lydAccount = usdVal("usd_x_lydacc"), notes = usdVal("usd_x_notes");
+  if(!(usd>0)){ alert("اكتب قداش دولار بعت."); return; }
+  if(!(lyd>0)){ alert("اكتب قداش قبضت دينار."); return; }
+  if(!(await usdCheckDate(date))) return;
+  const move = {id:usdNewId(), ts:Date.now(), kind:"sell", date, usd, lyd, from, lydAccount, notes};
+  const PL = usdLedger(state.usd.moves.concat([move]));
+  if(PL.errors.length){ alert("ما ينفعش:\n" + PL.errors[0].msg + "\n\nما تسجّل شي."); return; }
+  const preview = PL.rows.find(r=>r.m.id===move.id);
+  if(!preview) return;
+  const fxTxt = preview.fx>=0 ? `ربح صرف ${fmtNum(preview.fx)} د.ل` : `خسارة صرف ${fmtNum(-preview.fx)} د.ل`;
+  if(!(await showCustomConfirm(`بيع ${fmtUsd(usd)} من "${USD_ACCOUNTS[from]}" بـ ${fmtNum(lyd)} د.ل في حساب "${ACCOUNT_LABELS[lydAccount]}"\nتكلفة الدولار هذا: ${fmtNum(preview.cost)} د.ل\nالفرق: ${fxTxt} (يظهر في أرباح شهر ${monthLabel(date.slice(0,7))})\n\nمتأكد؟`))) return;
+  usdApply(state.usd.moves.concat([move]), null, `بيع ${fmtUsd(usd)} بـ ${fmtNum(lyd)} د.ل إلى "${ACCOUNT_LABELS[lydAccount]}" (${fxTxt})`);
+}
+async function usdReconcileMeta(){
+  ensureUsdState();
+  const actual = usdR2(usdNum("usd_r_meta"));
+  const date = usdVal("usd_r_date") || todayStr();
+  if(isNaN(usdNum("usd_r_meta")) || actual < 0){ alert("اكتب الرصيد اللي ظاهر في صفحة الفوترة في ميتا."); return; }
+  const sys = usdLedger().bal.meta;
+  const diff = usdR2(sys - actual);
+  state.usd.lastMetaCheck = {date, actual, system: sys};
+  if(Math.abs(diff) < 0.005){ saveState(); render(); alert(`✅ مطابق: رصيد ميتا في المنظومة ${fmtUsd(sys)}، ونفسه في ميتا.`); return; }
+  if(diff < 0){ saveState(); render(); alert(`في ميتا ${fmtUsd(actual)}، وفي المنظومة ${fmtUsd(sys)}.\nميتا فيه أكثر بـ ${fmtUsd(-diff)}. غالباً فيه شحن ما تسجلش: سجّله «تحويل» من البطاقة لميتا، ولا «شراء دولار» لو دفعته بالدينار، وعاود المطابقة.`); return; }
+  const ok = await usdAddSpend("meta", diff, "إعلانات ميتا", `مطابقة ميتا: الرصيد في ميتا ${fmtUsd(actual)}`, date);
+  if(ok) alert(`✅ تسجّل صرف إعلانات ${fmtUsd(diff)}، وولّى رصيد ميتا في المنظومة ${fmtUsd(actual)}.`);
+}
+async function usdDeleteMove(id){
+  ensureUsdState();
+  const m = state.usd.moves.find(x=>x.id===id);
+  if(!m) return;
+  if(!(await showCustomConfirm(`متأكد تبي تحذف الحركة هذي؟\n\n${usdMoveText(m)}\nالتاريخ: ${m.date}\n\nالمنظومة حتعاود تحسب المتوسط وكل مصروفات الدولار اللي بعدها.`))) return;
+  usdApply(state.usd.moves.filter(x=>x.id!==id), null, `حذف حركة دولار: ${usdMoveText(m)} بتاريخ ${m.date}`);
+}
+function usdMoveText(m){
+  if(m.kind==="buy") return `شراء ${fmtUsd(m.usd)} لـ"${USD_ACCOUNTS[m.to]}" بـ ${fmtNum((Number(m.lyd)||0)+(Number(m.fee)||0))} د.ل من "${ACCOUNT_LABELS[m.lydAccount]}"${Number(m.fee)?` (منها عمولة ${fmtNum(m.fee)})`:""}`;
+  if(m.kind==="transfer") return `تحويل ${fmtUsd(m.usd)} من "${USD_ACCOUNTS[m.from]}" إلى "${USD_ACCOUNTS[m.to]}"`;
+  if(m.kind==="spend") return `صرف ${fmtUsd(m.usd)} من "${USD_ACCOUNTS[m.from]}" — ${m.type||""}`;
+  if(m.kind==="sell") return `بيع ${fmtUsd(m.usd)} من "${USD_ACCOUNTS[m.from]}" بـ ${fmtNum(m.lyd)} د.ل إلى "${ACCOUNT_LABELS[m.lydAccount]}"`;
+  return "";
+}
+function usdOptions(selected){ return Object.keys(USD_ACCOUNTS).map(k=>`<option value="${k}" ${selected===k?'selected':''}>${USD_ACCOUNTS[k]}</option>`).join(""); }
+/* مربع الخزينة في الرئيسية */
+function renderUsdBox(){
+  ensureUsdState();
+  const L = usdLedger();
+  const isViewer = currentRole==="viewer";
+  const btn = (tab, label)=>`<button class="btn ghost" onclick="openUsd('${tab}')">${label}</button>`;
+  return `
+    <div class="section usd-box">
+      <div class="section-title" style="cursor:pointer;" onclick="openUsd('${usdTab}')">💵 خزينة الدولار</div>
+      ${state.usd.openingSet ? "" : `<div class="section-hint" style="color:var(--danger);">ما تحطش الرصيد الافتتاحي لين توا. اضغط «رصيد افتتاحي».</div>`}
+      <div class="acc-balance-row">
+        <div class="acc-balance-card usd-cash" onclick="openUsd('${usdTab}')"><div class="lbl">${USD_ACCOUNTS.cash}</div><div class="val">${fmtUsd(L.bal.cash)}</div></div>
+        <div class="acc-balance-card usd-card" onclick="openUsd('${usdTab}')"><div class="lbl">${USD_ACCOUNTS.card}</div><div class="val">${fmtUsd(L.bal.card)}</div></div>
+        <div class="acc-balance-card usd-meta" onclick="openUsd('${usdTab}')"><div class="lbl">${USD_ACCOUNTS.meta}</div><div class="val">${fmtUsd(L.bal.meta)}</div></div>
+      </div>
+      <div class="usd-summary">
+        <div>الإجمالي: <b>${fmtUsd(L.total)}</b> — قيمته بالتكلفة: <b>${fmt(L.newCost)}</b></div>
+        <div>متوسط سعر الدولار: <b>${L.newQty>0 ? fmtRate(L.avg)+" د.ل" : "—"}</b></div>
+        ${L.oldQty>0.004 ? `<div style="color:var(--muted);">منها دولار قديم بدون تكلفة: ${fmtUsd(L.oldQty)}</div>` : ""}
+      </div>
+      ${isViewer ? "" : `<div class="usd-btns">${btn("buy","شراء دولار")}${btn("transfer","تحويل")}${btn("spend","صرف")}${btn("sell","بيع دولار")}${btn("reconcile","مطابقة ميتا")}${btn("opening","رصيد افتتاحي")}</div>`}
+    </div>`;
+}
+/* صفحة الخزينة: الأزرار والحركات */
+function renderUsdPage(){
+  ensureUsdState();
+  const u = state.usd;
+  const L = usdLedger();
+  const isViewer = currentRole==="viewer";
+  const today = todayStr() < u.startDate ? u.startDate : todayStr();
+  const tabs = [["buy","شراء دولار"],["transfer","تحويل"],["spend","صرف"],["sell","بيع دولار"],["reconcile","مطابقة ميتا"],["opening","رصيد افتتاحي"]];
+  const tabBtns = tabs.map(([k,l])=>`<button class="btn ${usdTab===k?'':'ghost'}" onclick="setUsdTab('${k}')">${l}</button>`).join("");
+  let form = "";
+  if(usdTab==="buy") form = `
+    <div class="section-hint">شراء الدولار تحويل مش مصروف: يطلع دينار من حسابك ويدخل دولار. لا تسجله في «مصروفات المشروع».</div>
+    <div class="form-row">
+      <div class="field"><label>التاريخ</label><input type="date" id="usd_b_date" value="${today}"></div>
+      <div class="field"><label>قداش دولار</label><input type="number" step="0.01" id="usd_b_usd"></div>
+      <div class="field"><label>قداش دفعت دينار</label><input type="number" step="0.001" id="usd_b_lyd"></div>
+      <div class="field"><label>عمولة بالدينار (لو فيه)</label><input type="number" step="0.001" id="usd_b_fee" placeholder="اختياري"></div>
+    </div>
+    <div class="form-row">
+      <div class="field"><label>دفعت من حساب</label><select id="usd_b_lydacc">${accountOptionsHtml('cash')}</select></div>
+      <div class="field"><label>الدولار دخل في</label><select id="usd_b_to">${usdOptions('cash')}</select></div>
+      <div class="field"><label>ملاحظات</label><input type="text" id="usd_b_notes"></div>
+    </div>
+    <button class="btn" onclick="usdAddBuy()">تسجيل الشراء</button>`;
+  else if(usdTab==="transfer") form = `
+    <div class="section-hint">نقل دولار بين الخانات (مثلاً شحن ميتا من البطاقة). المتوسط والمصروفات ما يتغيروش.</div>
+    <div class="form-row">
+      <div class="field"><label>التاريخ</label><input type="date" id="usd_t_date" value="${today}"></div>
+      <div class="field"><label>قداش دولار</label><input type="number" step="0.01" id="usd_t_usd"></div>
+      <div class="field"><label>من</label><select id="usd_t_from">${usdOptions('card')}</select></div>
+      <div class="field"><label>إلى</label><select id="usd_t_to">${usdOptions('meta')}</select></div>
+      <div class="field"><label>ملاحظات</label><input type="text" id="usd_t_notes"></div>
+    </div>
+    <button class="btn" onclick="usdAddTransfer()">تسجيل التحويل</button>`;
+  else if(usdTab==="spend") form = `
+    <div class="section-hint">الصرف يتسجل مصروف مشروع بالدينار = الدولار × متوسط السعر. الدولار القديم يتصرف الأول بدون تكلفة. لو ميتا تسحب من البطاقة مباشرة، سجّله صرف من «${USD_ACCOUNTS.card}».</div>
+    <div class="form-row">
+      <div class="field"><label>التاريخ</label><input type="date" id="usd_s_date" value="${today}"></div>
+      <div class="field"><label>قداش دولار</label><input type="number" step="0.01" id="usd_s_usd"></div>
+      <div class="field"><label>من</label><select id="usd_s_from">${usdOptions('meta')}</select></div>
+      <div class="field"><label>النوع</label><select id="usd_s_type">${USD_SPEND_TYPES.map(t=>`<option>${t}</option>`).join("")}</select></div>
+      <div class="field"><label>ملاحظات (مثلاً اسم الإعلان)</label><input type="text" id="usd_s_notes"></div>
+    </div>
+    <button class="btn" onclick="usdAddSpend()">تسجيل الصرف</button>`;
+  else if(usdTab==="sell") form = `
+    <div class="section-hint">بيع دولار بدينار: الدولار يطلع بالمتوسط، والفرق يظهر ربح أو خسارة صرف في أرباح الشهر.</div>
+    <div class="form-row">
+      <div class="field"><label>التاريخ</label><input type="date" id="usd_x_date" value="${today}"></div>
+      <div class="field"><label>قداش دولار</label><input type="number" step="0.01" id="usd_x_usd"></div>
+      <div class="field"><label>من</label><select id="usd_x_from">${usdOptions('cash')}</select></div>
+      <div class="field"><label>قداش قبضت دينار</label><input type="number" step="0.001" id="usd_x_lyd"></div>
+      <div class="field"><label>الدينار دخل في حساب</label><select id="usd_x_lydacc">${accountOptionsHtml('cash')}</select></div>
+      <div class="field"><label>ملاحظات</label><input type="text" id="usd_x_notes"></div>
+    </div>
+    <button class="btn" onclick="usdAddSell()">تسجيل البيع</button>`;
+  else if(usdTab==="reconcile") form = `
+    <div class="section-hint">افتح صفحة الفوترة في ميتا واكتب الرصيد اللي ظاهر. لو المنظومة فيها أكثر، الفرق يتسجل صرف إعلانات. يفضل تديرها مرة في الشهر على الأقل قبل تثبيت الشهر.</div>
+    <div class="form-row">
+      <div class="field"><label>التاريخ</label><input type="date" id="usd_r_date" value="${today}"></div>
+      <div class="field"><label>رصيد ميتا في المنظومة</label><input type="text" value="${fmtUsd(L.bal.meta)}" disabled></div>
+      <div class="field"><label>الرصيد اللي في ميتا ($)</label><input type="number" step="0.01" id="usd_r_meta"></div>
+    </div>
+    ${u.lastMetaCheck ? `<div class="section-hint">آخر مطابقة: ${u.lastMetaCheck.date} — في ميتا ${fmtUsd(u.lastMetaCheck.actual)}، في المنظومة ${fmtUsd(u.lastMetaCheck.system)}</div>` : ""}
+    <button class="btn" onclick="usdReconcileMeta()">طابق</button>`;
+  else if(usdTab==="opening") form = `
+    <div class="section-hint">الدولار اللي عندك قبل البداية. تكلفته صفر لأنه انحسب مصروف قبل، والمنظومة تصرفه الأول. الكاش لو صفر خليه صفر، وأي دولار كاش بعدين سجّله «شراء دولار».</div>
+    <div class="form-row">
+      <div class="field"><label>تاريخ بداية الخزينة</label><input type="date" id="usd_op_date" value="${u.startDate}"></div>
+      <div class="field"><label>${USD_ACCOUNTS.cash} ($)</label><input type="number" step="0.01" id="usd_op_cash" value="${u.opening.cash}"></div>
+      <div class="field"><label>${USD_ACCOUNTS.card} ($)</label><input type="number" step="0.01" id="usd_op_card" value="${u.opening.card}"></div>
+      <div class="field"><label>${USD_ACCOUNTS.meta} ($)</label><input type="number" step="0.01" id="usd_op_meta" value="${u.opening.meta}"></div>
+    </div>
+    <button class="btn" onclick="usdSaveOpening()">${u.openingSet ? "تعديل الرصيد الافتتاحي" : "حفظ الرصيد الافتتاحي"}</button>`;
+  const rowsHtml = L.rows.slice().reverse().map(r=>{
+    const m = r.m;
+    let lyd = "—";
+    if(m.kind==="buy") lyd = `−${fmtNum(r.lydOut)} من ${esc(ACCOUNT_LABELS[m.lydAccount]||"-")} (سعر ${fmtRate(r.lydOut/m.usd)})`;
+    else if(m.kind==="spend") lyd = `${m.type===USD_PERSONAL_TYPE?"سحب شخصي":"مصروف"} ${fmtNum(r.cost)}${r.oldUsed>0?` (منها ${fmtUsd(r.oldUsed)} قديم بدون تكلفة)`:""}`;
+    else if(m.kind==="sell") lyd = `+${fmtNum(r.lydIn)} إلى ${esc(ACCOUNT_LABELS[m.lydAccount]||"-")} — ${r.fx>=0?"ربح":"خسارة"} صرف ${fmtNum(Math.abs(r.fx))}`;
+    const closed = usdIsClosedMonth(m.date);
+    return `<tr><td>${fmtDate(m.date)}</td><td>${esc(usdMoveText(m))}${m.notes?`<div style="font-size:11px;color:var(--muted);">${esc(m.notes)}</div>`:""}</td><td>${lyd}</td>
+      <td>${isViewer ? "" : (closed ? `<span style="font-size:11px;color:var(--muted);">🔒 شهر مثبّت</span>` : `<button class="btn ghost" onclick="usdDeleteMove('${m.id}')">حذف</button>`)}</td></tr>`;
+  }).join("") || `<tr><td colspan="4" class="empty-row">ما فيش حركات دولار لين توا</td></tr>`;
+  return `
+    ${renderUsdBox().replace('<div class="usd-btns">','<div class="usd-btns" style="display:none;">')}
+    ${isViewer ? "" : `<div class="section">
+      <div class="usd-btns" style="margin-bottom:12px;">${tabBtns}</div>
+      ${form}
+    </div>`}
+    <div class="section">
+      <div class="section-title">🧾 حركات الدولار</div>
+      <div class="section-hint">الرصيد الافتتاحي من ${u.startDate}: كاش ${fmtUsd(u.opening.cash)}، بطاقة ${fmtUsd(u.opening.card)}، ميتا ${fmtUsd(u.opening.meta)} (تكلفته صفر). حذف أي حركة يعاود حساب المتوسط وكل مصروفات الدولار اللي بعدها.</div>
+      <div class="table-wrap"><table><thead><tr><th>التاريخ</th><th>الحركة</th><th>بالدينار</th><th></th></tr></thead><tbody>${rowsHtml}</tbody></table></div>
+    </div>`;
+}
+/* ==================== نهاية خزينة الدولار ==================== */
 
 /* ==================== NAV ==================== */
 const NAV = [
@@ -2821,6 +3210,7 @@ const NAV = [
   {id:"manage", label:"إدارة الأصناف والتصنيفات", icon:"⚙"},
   {id:"monthlyProfits", label:"الأرباح الشهرية", icon:"📈"},
   {id:"accounts", label:"الحسابات (كاش / بطاقة / حوالات)", icon:"⇄"},
+  {id:"usd", label:"💵 خزينة الدولار", icon:"$"},
   {id:"delivery", label:"التوصيل", icon:"➤"},
   {id:"expenses", label:"مصروفات المشروع", icon:"✎"},
   {id:"cashWithdrawn", label:"المبلغ المسحوب", icon:"⊙"},
@@ -2993,6 +3383,7 @@ function renderCore(){
   else if(currentView==="manage"){ title="إدارة الأصناف والتصنيفات"; sub="أضف أو عدّل أو انقل المنتجات الرئيسية والتصنيفات الفرعية والأصناف"; body=renderManage(); }
   else if(currentView==="monthlyProfits"){ title="الأرباح الشهرية"; sub="الأرباح مجمّعة حسب الشهر بناءً على فواتير البيع"; body=renderMonthlyProfits(); }
   else if(currentView==="accounts"){ title="الحسابات"; sub="كاش، بطاقة مصرفية، وحوالات — رصيد كل حساب وحركاته"; body=renderAccounts(); }
+  else if(currentView==="usd"){ title="💵 خزينة الدولار"; sub="كاش دولار، بطاقة دولار، وحساب ميتا — شراء وتحويل وصرف بمتوسط سعر واحد"; body=renderUsdPage(); }
   else if(currentView==="delivery"){ title="التوصيل"; sub="سجل قيم التوصيل اليومية والإجمالي"; body=renderDelivery(); }
   else if(currentView==="expenses"){ title="مصروفات المشروع"; sub="مصروفات مباشرة وعمولات الحسابات"; body=renderExpenses(); }
   else if(currentView==="cashWithdrawn"){ title="المبلغ المسحوب"; sub="مبالغ مسحوبة كمصروفات شخصية ومبالغ تم سدادها"; body=renderCashWithdrawn(); }
@@ -3199,7 +3590,8 @@ function renderDashboard(){
   const shortagesCount = shortageRows().length;
   // الصافي الكلي بنفس أرقام المربعات اللي جنبه: إجمالي الأرباح + التوصيل − المصروفات − عمولة البطاقة 1%
   const homeCardFees = cardCommissionEntries().reduce((s,e)=>s+e.amount,0);
-  const homeNet = g.profit + deliveryTotal() - expensesTotal() - homeCardFees;
+  const homeFx = usdFxTotal(); // ربح/خسارة صرف من بيع الدولار
+  const homeNet = g.profit + deliveryTotal() - expensesTotal() - homeCardFees + homeFx;
   // مبلغ قيد التسوية: فواتير طالعة مع المندوبين (قيد التسليم أو مسلّمة) ولسه ما تسوّتش — قيمة البضاعة ناقص الدفعة المقدمة
   const awaiting = state.pendingInvoices.filter(i=>(i.status==='pending'||i.status==='shortage') && (i.deliveryStage==='in_delivery'||i.deliveryStage==='delivered'));
   const awaitingAmount = awaiting.reduce((s,i)=>s + Math.max(0,(Number(i.totalAmount)||0) - invoicePrepaidTotal(i)),0);
@@ -3212,7 +3604,7 @@ function renderDashboard(){
     kpiCard("إجمالي الأرباح", fmt(g.profit), "green"),
     kpiCard("التوصيل (اللي دخل حساباتك)", fmt(deliveryTotal()), "green"),
     kpiCard("إجمالي مصروفات المشروع", fmt(expensesTotal()), "danger", {sub: homeCardFees>0.0001 ? `وعمولة البطاقة ${fmtNum(homeCardFees)}` : ""}),
-    kpiCard("الصافي الكلي (أرباح + توصيل − مصروفات وعمولة البطاقة)", fmt(homeNet), "wine", {strong:true}),
+    kpiCard("الصافي الكلي (أرباح + توصيل − مصروفات وعمولة البطاقة)", fmt(homeNet), "wine", {strong:true, sub: Math.abs(homeFx)>0.0001 ? `منها ${homeFx>=0?"ربح":"خسارة"} صرف الدولار ${fmtNum(Math.abs(homeFx))}` : ""}),
   ].join("");
   const kpiHtml = [
     kpiCard("قيمة البضاعة في المخزون", fmt(g.stockValue), "wine"),
@@ -3248,6 +3640,7 @@ function renderDashboard(){
 
   return `
     ${balCards}
+    ${renderUsdBox()}
     <div class="kpi-grid">${kpiTopHtml}</div>
     <div class="kpi-grid">${kpiHtml}</div>
     ${purchaseListCardHtml()}
@@ -5604,6 +5997,7 @@ function monthlyProfitsData(){
     const snap = closed[m];
     map[m] = JSON.parse(JSON.stringify(snap.data));
     map[m]._locked = true;
+    if(map[m].fx===undefined) map[m].fx = 0; // شهر تثبّت قبل خزينة الدولار: ما فيهوش فرق صرف
     map[m]._liveProfit = (live[m]||{profit:0}).profit;
     // الشهر المثبّت يقعد بأرقامه، لكن عمولة البطاقة 1% تنخصم منه (لو تثبّت قبل ما تدخل العمولة في المصروفات)
     if(map[m].cardFees===undefined){
@@ -5641,7 +6035,7 @@ function cardCommissionEntries(){
 }
 function monthlyProfitsLive(){
   const map = {};
-  const ensure = (m)=>{ if(!map[m]) map[m] = {sales:0, profit:0, qty:0, byCategory:{}, delivery:0, expenses:0, cardFees:0}; return map[m]; };
+  const ensure = (m)=>{ if(!map[m]) map[m] = {sales:0, profit:0, qty:0, byCategory:{}, delivery:0, expenses:0, cardFees:0, fx:0}; return map[m]; };
   const addItem = (dateStr, catId, price, qty)=>{
     const m = (dateStr||"").slice(0,7) || "";
     const cat = state.categories.find(c=>c.id===catId);
@@ -5679,6 +6073,9 @@ function monthlyProfitsLive(){
     const r = ensure((e.date||"").slice(0,7) || "");
     r.cardFees += e.amount; r.expenses += e.amount;
   });
+  // ربح/خسارة صرف الدولار (من بيع الدولار بدينار) — سطر بروحه في الشهر
+  const fxMap = usdFxByMonth();
+  Object.keys(fxMap).forEach(m=>{ ensure(m).fx += fxMap[m]; });
   return map;
 }
 function monthLockCellHtml(m,row){
@@ -5699,11 +6096,14 @@ function renderMonthlyProfits(){
   const totalSales = months.reduce((s,m)=>s+map[m].sales,0);
   const totalDelivery = months.reduce((s,m)=>s+map[m].delivery,0);
   const totalExpenses = months.reduce((s,m)=>s+map[m].expenses,0);
-  const totalNet = totalProfit + totalDelivery - totalExpenses;
+  const totalFx = months.reduce((s,m)=>s+(Number(map[m].fx)||0),0);
+  const hasFx = months.some(m=>Math.abs(Number(map[m].fx)||0)>0.0001);
+  const totalNet = totalProfit + totalDelivery - totalExpenses + totalFx;
 
   const rows = months.map(m=>{
     const row = map[m];
-    const net = row.profit + row.delivery - row.expenses;
+    const fx = Number(row.fx)||0;
+    const net = row.profit + row.delivery - row.expenses + fx;
     const catList = Object.values(row.byCategory).sort((a,b)=>b.profit-a.profit)
       .map(c=>`<li>${esc(c.catName)}: ${fmtNum(c.qty)} قطعة — مبيعات ${fmtNum(c.sales)} — ربح ${fmtNum(c.profit)}</li>`).join("") || "<li>لا توجد أصناف</li>";
     return `
@@ -5711,23 +6111,24 @@ function renderMonthlyProfits(){
       <td>${monthLabel(m)}${monthLockCellHtml(m,row)}</td><td>${fmtNum(row.qty)}</td><td>${fmt(row.sales)}</td>
       <td class="ledger-flow ${row.profit>=0?'pos':'neg'}">${fmt(row.profit)}</td>
       <td>${fmt(row.delivery)}</td><td>${fmt(row.expenses)}${(row.cardFees||0)>0.0001?`<div style="font-size:10.5px;color:var(--muted);">منها عمولة بطاقة ${fmtNum(row.cardFees)}</div>`:""}</td>
+      ${hasFx ? `<td class="ledger-flow ${fx>=0?'pos':'neg'}">${fmt(fx)}</td>` : ""}
       <td class="ledger-flow ${net>=0?'pos':'neg'}" style="font-weight:800;">${fmt(net)}</td>
       <td><details><summary>تفاصيل الأصناف (${Object.keys(row.byCategory).length})</summary><ul>${catList}</ul></details></td>
     </tr>`;
-  }).join("") || `<tr><td colspan="8" class="empty-row">لا توجد بيانات كافية بعد لعرض تقرير شهري</td></tr>`;
+  }).join("") || `<tr><td colspan="${hasFx?9:8}" class="empty-row">لا توجد بيانات كافية بعد لعرض تقرير شهري</td></tr>`;
 
   return `
     <div class="kpi-grid">
       <div class="kpi" style="--accent:var(--gold)"><div class="kpi-label">إجمالي ربح الأصناف</div><div class="kpi-value gold">${fmt(totalProfit)}</div></div>
       <div class="kpi" style="--accent:var(--teal)"><div class="kpi-label">إجمالي التوصيل</div><div class="kpi-value teal">${fmt(totalDelivery)}</div></div>
       <div class="kpi" style="--accent:var(--danger)"><div class="kpi-label">إجمالي المصروفات (مع عمولة البطاقة)</div><div class="kpi-value danger">${fmt(totalExpenses)}</div></div>
-      <div class="kpi" style="--accent:var(--gold)"><div class="kpi-label">الصافي الكلي (ربح + توصيل − مصروفات)</div><div class="kpi-value gold">${fmt(totalNet)}</div></div>
+      <div class="kpi" style="--accent:var(--gold)"><div class="kpi-label">الصافي الكلي (ربح + توصيل − مصروفات${hasFx?" ± فرق صرف الدولار":""})</div><div class="kpi-value gold">${fmt(totalNet)}</div></div>
     </div>
     <div class="section">
       <div class="section-title">📈 الأرباح الشهرية التفصيلية</div>
       <div class="section-hint">مبني على تاريخ فواتير البيع وعمليات التوصيل والمصروفات المُضافة من هذا التطبيق (البيانات القديمة مدرجة كرصيد افتتاحي غير موزّع على الأشهر). "الصافي" لكل شهر = ربح الأصناف + التوصيل − مصروفات المشروع لنفس الشهر.</div>
       <div class="table-wrap">
-        <table><thead><tr><th>الشهر</th><th>عدد القطع</th><th>المبيعات</th><th>ربح الأصناف</th><th>التوصيل</th><th>المصروفات</th><th>الصافي</th><th>تفاصيل</th></tr></thead>
+        <table><thead><tr><th>الشهر</th><th>عدد القطع</th><th>المبيعات</th><th>ربح الأصناف</th><th>التوصيل</th><th>المصروفات</th>${hasFx?"<th>ربح/خسارة صرف الدولار</th>":""}<th>الصافي</th><th>تفاصيل</th></tr></thead>
         <tbody>${rows}</tbody></table>
       </div>
     </div>`;
@@ -6215,6 +6616,7 @@ async function deleteSimpleEntry(accKey, listKey, idx){
   const list = state.accounts[accKey] && state.accounts[accKey][listKey];
   const e = list && list[idx];
   if(!e) return;
+  if(e.usdMoveId){ alert("هذا مصروف دولار، يتحذف من صفحة «خزينة الدولار» باش الخزينة والمصروفات يقعدوا متطابقين."); return; }
   const label = SIMPLE_ENTRY_LABELS[accKey+"|"+listKey] || "حركة";
   const accName = ACCOUNT_LABELS[e.account||"cash"] || "-";
   const extra = e.type || e.notes || "";
@@ -6233,8 +6635,8 @@ function renderExpenses(){
   const total = expensesTotal();
   const rows = newestFirstIdx(acc.entries).map(({e,i})=>`
     <tr><td>${fmtDate(e.date)}</td><td>${esc(e.type||"-")}</td><td>${fmt(e.amount)}</td>
-    <td><span class="tag ${accountTagClass(e.account)}">${ACCOUNT_LABELS[e.account||'cash']}</span></td>
-    <td><button class="btn ghost" onclick="deleteSimpleEntry('expenses','entries',${i})">حذف</button></td></tr>`
+    <td><span class="tag ${accountTagClass(e.account)}">${accountLabelAny(e.account)}</span></td>
+    <td>${e.usdMoveId ? `<button class="btn ghost" onclick="openUsd('spend')">من خزينة الدولار</button>` : `<button class="btn ghost" onclick="deleteSimpleEntry('expenses','entries',${i})">حذف</button>`}</td></tr>`
   ).join("") || `<tr><td colspan="5" class="empty-row">لا توجد مصروفات جديدة مضافة بعد</td></tr>`;
   return `
     <div class="kpi-grid">
@@ -6263,6 +6665,7 @@ async function addExpense(){
   const account = document.getElementById("ex_account").value;
   if(!checkPositiveAmount(amount)) return;
   if(!(await checkMoneyDate(date))) return;
+  if(/دولار|\$|usd/i.test(type||"") && !(await showCustomConfirm("نوع المصروف فيه «دولار».\n\nشراء الدولار يتسجل من «خزينة الدولار ← شراء دولار» مش هنا، وإلا المصروف ينحسب مرتين (مرة وقت الشراء ومرة وقت الصرف).\n\nمتأكد إن هذا مصروف عادي بالدينار؟"))) return;
   if(!(await confirmBalanceAfter(account, amount))) return;
   state.accounts.expenses.entries.push({date, type, amount, account});
   logActivity(`إضافة مصروف (${amount}) من حساب "${ACCOUNT_LABELS[account]}"`);
@@ -6275,8 +6678,8 @@ function renderCashWithdrawn(){
   const acc = state.accounts.cashWithdrawn;
   const wRows = newestFirstIdx(acc.withdrawals).map(({e,i})=>`
     <tr><td>${fmtDate(e.date)}</td><td>${fmt(e.amount)}</td><td>${esc(e.notes||"-")}</td>
-    <td><span class="tag ${accountTagClass(e.account)}">${ACCOUNT_LABELS[e.account||'cash']}</span></td>
-    <td><button class="btn ghost" onclick="deleteSimpleEntry('cashWithdrawn','withdrawals',${i})">حذف</button></td></tr>`
+    <td><span class="tag ${accountTagClass(e.account)}">${accountLabelAny(e.account)}</span></td>
+    <td>${e.usdMoveId ? `<button class="btn ghost" onclick="openUsd('spend')">من خزينة الدولار</button>` : `<button class="btn ghost" onclick="deleteSimpleEntry('cashWithdrawn','withdrawals',${i})">حذف</button>`}</td></tr>`
   ).join("") || `<tr><td colspan="5" class="empty-row">لا توجد مسحوبات جديدة</td></tr>`;
   const rRows = newestFirstIdx(acc.repayments).map(({e,i})=>`
     <tr><td>${fmtDate(e.date)}</td><td>${fmt(e.amount)}</td><td>${esc(e.notes||"-")}</td>
@@ -7508,11 +7911,12 @@ function exportToExcel(){
     const monthMap = monthlyProfitsData();
     const monthRows = Object.keys(monthMap).sort().map(m=>{
       const row = monthMap[m];
-      const net = row.profit + row.delivery - row.expenses;
+      const net = row.profit + row.delivery - row.expenses + (Number(row.fx)||0);
       return {
         الشهر: monthLabel(m), "عدد القطع المباعة": Math.round(row.qty*100)/100,
         "إجمالي المبيعات": Math.round(row.sales*100)/100, "ربح الأصناف": Math.round(row.profit*100)/100,
         التوصيل: Math.round(row.delivery*100)/100, المصروفات: Math.round(row.expenses*100)/100, "منها عمولة بطاقة": Math.round((row.cardFees||0)*100)/100,
+        "ربح/خسارة صرف الدولار": Math.round((Number(row.fx)||0)*1000)/1000,
         الصافي: Math.round(net*100)/100
       };
     });
