@@ -5941,7 +5941,7 @@ END $$;</pre>
       <div class="section-title">🔒 الأمان وكلمات المرور</div>
       <div class="section-hint">فعّل تسجيل الدخول بتعيين كلمة مرور المدير — بعدها سيُطلب من أي شخص يفتح النظام اختيار الدخول كمدير (كل الصلاحيات) أو كمشاهد فقط (بدون أي تعديل). اترك كلمة مرور المشاهد فارغة للسماح بالدخول كمشاهد بدون كلمة مرور. هذه كلمة مرور خفيفة داخل التطبيق فقط — الحماية الحقيقية لقاعدة البيانات هي حساب Supabase Auth أعلاه.</div>
       <div class="form-row">
-        <div class="field"><label>كلمة مرور المدير (10 على الأقل)</label><input type="password" id="admin_pw" autocomplete="new-password" placeholder="${state.settings.adminPassword?'●●●●●●● (مُعيّنة)':'غير مُعيّنة'}"></div>
+        <div class="field"><label>كلمة مرور المدير (9 على الأقل)</label><input type="password" id="admin_pw" autocomplete="new-password" placeholder="${state.settings.adminPassword?'●●●●●●● (مُعيّنة)':'غير مُعيّنة'}"></div>
         <div class="field"><label>كلمة مرور المشاهد (اختياري)</label><input type="password" id="viewer_pw" autocomplete="new-password" placeholder="${state.settings.viewerPassword?'●●●●●●● (مُعيّنة)':'بدون كلمة مرور'}"></div>
       </div>
       <button class="btn" onclick="updatePasswords()">💾 حفظ كلمات المرور</button>
@@ -6049,7 +6049,7 @@ async function updatePasswords(){
   const adminPw = document.getElementById("admin_pw").value;
   const viewerPw = document.getElementById("viewer_pw").value;
   if(!adminPw && !viewerPw){ alert("اكتب كلمة المرور الجديدة أولاً"); return; }
-  if(adminPw && adminPw.length < 10){ alert("كلمة مرور المدير لازم تكون 10 حروف أو أرقام على الأقل"); return; }
+  if(adminPw && adminPw.length < 9){ alert("كلمة مرور المدير لازم تكون 9 حروف أو أرقام على الأقل"); return; }
   if(viewerPw && viewerPw.length < 6){ alert("كلمة مرور المشاهد لازم تكون 6 حروف أو أرقام على الأقل"); return; }
   if(adminPw && viewerPw && adminPw === viewerPw){ alert("كلمة مرور المشاهد لازم تكون مختلفة عن كلمة مرور المدير"); return; }
   if(!canHashPasswords()){ alert("هذا المتصفح ما يدعمش تشفير كلمات المرور. افتح المنظومة من رابطها على الإنترنت (https) وحاول مرة ثانية."); return; }
