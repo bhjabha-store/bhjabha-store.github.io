@@ -3407,7 +3407,7 @@ function renderCore(){
       </div>
     </div>
     <div class="scallop"></div>
-    ${body}
+    ${monthCloseBannerHtml()}${body}
   `;
   setMainHtmlKeepingFocus(main, mainHtml);
   updateSaveIndicator();
@@ -5989,6 +5989,58 @@ function onPdZoneChange(zoneName){
 }
 
 /* ==================== MONTHLY PROFITS ==================== */
+/* تذكير تثبيت الأرباح الشهرية (شريط فوق في كل الصفحات، للمدير بس):
+   - آخر يوم في الشهر من الساعة 10 بالليل بتوقيت طرابلس: لو الشهر مازال ما تثبّتش
+   - من يوم 1 في الشهر الجديد: لو الشهر اللي فات مازال ما تثبّتش، يقعد ظاهر لين يتثبّت
+   شهر بدون فواتير ما يطلعش عليه تذكير (ما ينفعش يتثبّت أصلاً) */
+function tripoliNowParts(){
+  try{
+    const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Tripoli", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23" }).formatToParts(new Date());
+    const g = t=>parseInt((parts.find(x=>x.type===t)||{}).value,10);
+    const y = g("year"), m = g("month"), d = g("day"), h = g("hour");
+    if(y && m && d && !isNaN(h)) return {y, m, d, h: h%24};
+  }catch(e){}
+  const n = new Date(); return {y:n.getFullYear(), m:n.getMonth()+1, d:n.getDate(), h:n.getHours()};
+}
+function monthCloseReminder(){
+  if(currentRole==="viewer") return null;
+  const t = tripoliNowParts();
+  const p2 = n=>String(n).padStart(2,"0");
+  const lastDay = new Date(Date.UTC(t.y, t.m, 0)).getUTCDate();
+  const closed = state.closedMonths || {};
+  const live = monthlyProfitsLive();
+  const needs = m=>!closed[m] && !!live[m];
+  const cur = `${t.y}-${p2(t.m)}`;
+  if(t.d===lastDay && t.h>=22 && needs(cur)) return {m:cur, last:true};
+  const pm = t.m===1 ? 12 : t.m-1, py = t.m===1 ? t.y-1 : t.y;
+  const prev = `${py}-${p2(pm)}`;
+  if(needs(prev)) return {m:prev, last:false};
+  return null;
+}
+let _monthCloseShown = "";
+function monthCloseBannerHtml(){
+  const r = monthCloseReminder();
+  _monthCloseShown = r ? r.m + (r.last?"L":"P") : "";
+  if(!r) return "";
+  const msg = r.last
+    ? `اليوم آخر يوم في شهر ${monthLabel(r.m)} — ثبّت أرباح الشهر.`
+    : `شهر ${monthLabel(r.m)} خلص وأرباحه مازالت ما تثبّتتش.`;
+  return `<div style="margin:0 0 14px;padding:12px 14px;border-radius:12px;background:#fff4e5;border:1px solid #f0b46b;color:#7a4a12;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;">
+    <div style="font-weight:600;">🔒 ${msg}</div>
+    <button class="btn" onclick="goTo('monthlyProfits')">روح للأرباح الشهرية</button>
+  </div>`;
+}
+// كل دقيقة نشوفوا لو التذكير تبدّل (مثلاً وصلت الساعة 10 والصفحة مفتوحة)، ونعاودوا الرسم بس لو تبدّل
+setInterval(()=>{
+  try{
+    const r = monthCloseReminder();
+    const k = r ? r.m + (r.last?"L":"P") : "";
+    const main = document.getElementById("main");
+    const typing = document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
+    // نعاودوا الرسم بس لو المنظومة مفتوحة فعلاً، ومش وقت ما يكتب في خانة (نستنوا الدقيقة الجاية)
+    if(k!==_monthCloseShown && main && main.querySelector(".topbar") && !typing) render();
+  }catch(e){}
+}, 60000);
 function monthlyProfitsData(){
   const map = monthlyProfitsLive();
   const live = monthlyProfitsLive();
