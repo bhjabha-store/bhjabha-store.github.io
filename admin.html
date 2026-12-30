@@ -4682,7 +4682,7 @@ async function confirmAssignCourier(){
       if(type==="rep"){
         const pinEl = document.getElementById("ac_new_pin");
         const pin = pinEl ? pinEl.value.trim() : "";
-        if(!/^\d{6}$/.test(pin)){ alert("يرجى إدخال رقم سري مكوّن من 6 أرقام بالضبط للمندوب"); return; }
+        if(!/^\d{7}$/.test(pin)){ alert("يرجى إدخال رقم سري مكوّن من 7 أرقام بالضبط للمندوب"); return; }
         if(state.deliveryReps.some(r=>r.pin===pin)){ alert("هذا الرقم السري مستخدم من مندوب آخر — اختر رقماً مختلفاً"); return; }
         state.deliveryReps.push({id:"rep_"+Date.now()+Math.random().toString(36).slice(2,6), name, pin});
       } else {
@@ -4695,7 +4695,7 @@ async function confirmAssignCourier(){
       if(type==="rep" && !entry.pin){
         const pinEl = document.getElementById("ac_new_pin");
         const pin = pinEl ? pinEl.value.trim() : "";
-        if(!/^\d{6}$/.test(pin)){ alert("يرجى إدخال رقم سري مكوّن من 6 أرقام بالضبط لهذا المندوب"); return; }
+        if(!/^\d{7}$/.test(pin)){ alert("يرجى إدخال رقم سري مكوّن من 7 أرقام بالضبط لهذا المندوب"); return; }
         if(state.deliveryReps.some(r=>r.pin===pin)){ alert("هذا الرقم السري مستخدم من مندوب آخر — اختر رقماً مختلفاً"); return; }
         entry.pin = pin;
       }
@@ -5237,9 +5237,9 @@ function renderPendingPage(){
       const selectedExistingRep = (assignCourierType==="rep" && assignSelectedId && assignSelectedId!=="__new__") ? state.deliveryReps.find(r=>r.id===assignSelectedId) : null;
       const newFieldsHtml = assignSelectedId==="__new__" ? `
         <div class="field"><label>${assignCourierType==="rep"?"اسم المندوب الجديد":"اسم الشركة الجديدة"}</label><input type="text" id="ac_new_name" value="${esc(assignNewName)}" onchange="assignNewName=this.value" placeholder="اكتب الاسم"></div>
-        ${assignCourierType==="rep" ? `<div class="field"><label>رقم سري (6 أرقام) لدخول المندوب للبوابة</label><input type="text" id="ac_new_pin" maxlength="6" inputmode="numeric" value="${esc(assignNewPin)}" onchange="assignNewPin=this.value" placeholder="مثال: 4821"></div>` : ""}`
+        ${assignCourierType==="rep" ? `<div class="field"><label>رقم سري (7 أرقام) لدخول المندوب للبوابة</label><input type="text" id="ac_new_pin" maxlength="7" inputmode="numeric" value="${esc(assignNewPin)}" onchange="assignNewPin=this.value" placeholder="مثال: 4821"></div>` : ""}`
         : (selectedExistingRep && !selectedExistingRep.pin ? `
-        <div class="field"><label>⚠ لا يملك هذا المندوب رقماً سرياً بعد — أدخل واحداً الآن (6 أرقام)</label><input type="text" id="ac_new_pin" maxlength="6" inputmode="numeric" value="${esc(assignNewPin)}" onchange="assignNewPin=this.value" placeholder="مثال: 4821"></div>` : "");
+        <div class="field"><label>⚠ لا يملك هذا المندوب رقماً سرياً بعد — أدخل واحداً الآن (7 أرقام)</label><input type="text" id="ac_new_pin" maxlength="7" inputmode="numeric" value="${esc(assignNewPin)}" onchange="assignNewPin=this.value" placeholder="مثال: 4821"></div>` : "");
       return `
       <div class="section">
         <div class="section-title">🚚 تحويل الفاتورة ${cityGroupLabel(inv.cityGroup)} #${inv.number} للتوصيل</div>
@@ -7168,7 +7168,7 @@ function setRepPin(repId, val){
   const rep = state.deliveryReps.find(r=>r.id===repId);
   if(!rep) return;
   const pin = (val||"").trim();
-  if(!/^\d{6}$/.test(pin)){ alert("الرقم السري يجب أن يكون 6 أرقام بالضبط"); render(); return; }
+  if(!/^\d{7}$/.test(pin)){ alert("الرقم السري يجب أن يكون 7 أرقام بالضبط"); render(); return; }
   if(state.deliveryReps.some(r=>r.id!==repId && r.pin===pin)){ alert("هذا الرقم مستخدم من مندوب آخر — اختر رقماً مختلفاً"); render(); return; }
   rep.pin = pin;
   logActivity(`تحديث الرقم السري للمندوب "${rep.name}"`);
@@ -7194,7 +7194,7 @@ async function addNewRep(){
   const name = nameEl.value.trim();
   const pin = pinEl.value.trim();
   if(!name){ alert("أدخل اسم المندوب"); return; }
-  if(!/^\d{6}$/.test(pin)){ alert("الرقم السري يجب أن يكون 6 أرقام بالضبط"); return; }
+  if(!/^\d{7}$/.test(pin)){ alert("الرقم السري يجب أن يكون 7 أرقام بالضبط"); return; }
   if(state.deliveryReps.some(r=>r.pin===pin)){ alert("هذا الرقم مستخدم من مندوب آخر — اختر رقماً مختلفاً"); return; }
   state.deliveryReps.push({id:"rep_"+Date.now()+Math.random().toString(36).slice(2,6), name, pin});
   logActivity(`إضافة مندوب جديد: ${name}`);
@@ -7218,7 +7218,7 @@ function renderRepsPage(){
     const activeCount = state.pendingInvoices.filter(inv=>inv.courierType==="rep" && inv.courierName===rep.name && (inv.deliveryStage==="in_delivery"||inv.deliveryStage==="delivered")).length;
     return `<tr>
       <td><input type="text" value="${esc(rep.name)}" style="width:140px;" onchange="setRepName('${rep.id}', this.value)"></td>
-      <td><input type="text" value="${esc(rep.pin)}" maxlength="6" inputmode="numeric" style="width:100px;text-align:center;font-family:monospace;" onchange="setRepPin('${rep.id}', this.value)" placeholder="------">${(rep.pin||"").length!==6?`<div style="font-size:11px;color:var(--danger);margin-top:3px;">⚠ رقم قديم — بدّله بـ 6 أرقام</div>`:""}</td>
+      <td><input type="text" value="${esc(rep.pin)}" maxlength="7" inputmode="numeric" style="width:110px;text-align:center;font-family:monospace;" onchange="setRepPin('${rep.id}', this.value)" placeholder="-------">${(rep.pin||"").length!==7?`<div style="font-size:11px;color:var(--danger);margin-top:3px;">⚠ رقم قديم — بدّله بـ 7 أرقام</div>`:""}</td>
       <td>${fmtNum(activeCount)}</td>
       <td><button class="btn ghost" onclick="deleteRep('${rep.id}')">🗑 حذف</button></td>
     </tr>`;
@@ -7229,7 +7229,7 @@ function renderRepsPage(){
       <div class="section-title">➕ إضافة مندوب جديد</div>
       <div class="form-row">
         <div class="field"><label>الاسم</label><input type="text" id="newRepName" placeholder="اسم المندوب"></div>
-        <div class="field"><label>رقم سري (6 أرقام)</label><input type="text" id="newRepPin" maxlength="6" inputmode="numeric" placeholder="مثال: 482193"></div>
+        <div class="field"><label>رقم سري (7 أرقام)</label><input type="text" id="newRepPin" maxlength="7" inputmode="numeric" placeholder="مثال: 4821937"></div>
       </div>
       <button class="btn gold" onclick="addNewRep()">➕ إضافة</button>
     </div>
