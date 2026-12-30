@@ -655,6 +655,8 @@ function isMissingDbFunction(error){
 }
 /* الإرسال لتيليجرام يمر عبر قاعدة البيانات (admin_telegram) ولا يقبله إلا المدير المسجّل، ويصل لكل المحادثات المسجّلة.
    الدالة القديمة telegram-notify تُستخدم فقط إذا لم يُشغَّل ملف store-orders.sql بعد. يرجع "ok" أو "not_configured" أو "failed". */
+/* تيليجرام يقرا الرسالة كـ HTML: أي نص جاي من خانة (عنوان، اسم صنف، لون...) لازم يتنظّف من & و< و> باش الرسالة ما تفشلش ولا يتحط فيها تنسيق غريب */
+function tgEsc(s){ return String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
 async function sendAdminTelegramNotification(message){
   if(!supabaseClient) return "failed";
   try{
@@ -3923,7 +3925,7 @@ function shortageRows(limit){
 
 /* ===== قائمة الشراء المقترحة + إرسالها إلى تيليجرام + تقرير اليوم ===== */
 function purchaseListText(rows, limit){
-  const lines = rows.map(r=>`• ${catFullLabel(r.cat)}${r.color?" — "+r.color:""}: ${fmtNum(r.qty)}`);
+  const lines = rows.map(r=>`• ${tgEsc(catFullLabel(r.cat))}${r.color?" — "+tgEsc(r.color):""}: ${fmtNum(r.qty)}`);
   let text = `🛒 قائمة الشراء (المتوفر ${limit} أو أقل)\n${rows.length} صنف/لون\n\n`;
   let used = text.length;
   const out = [];
@@ -4562,8 +4564,8 @@ async function savePendingInvoice(){
       setTimeout(()=>finalizeConfirmedStoreOrder(orderId, invoice), 0);
     } else sendAdminTelegramNotification(
       `🆕 <b>طلب جديد #${invoice.number}</b>\n` +
-      `📍 ${cityGroupLabel(cityGroup)}${otherCityName?" — "+otherCityName:""}${city?" — "+city:""}\n` +
-      `📞 ${phone1||"-"}\n` +
+      `📍 ${cityGroupLabel(cityGroup)}${otherCityName?" — "+tgEsc(otherCityName):""}${city?" — "+tgEsc(city):""}\n` +
+      `📞 ${tgEsc(phone1||"-")}\n` +
       `💰 الإجمالي: ${fmtNum(invoice.totalAmount)}`
     );
   }
