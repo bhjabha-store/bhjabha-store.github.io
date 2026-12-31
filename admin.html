@@ -6069,8 +6069,12 @@ let _pageVersionTag = null, _updateBannerShown = false;
 async function checkForNewVersion(){
   if(_updateBannerShown || !/^https?:$/.test(location.protocol)) return;
   try{
-    const r = await fetch(location.pathname + "?vcheck=" + Date.now(), {method:"HEAD", cache:"no-store"});
-    const tag = r.ok ? (r.headers.get("etag") || r.headers.get("last-modified")) : null;
+    const tagOf = r => r && r.ok ? (r.headers.get("etag") || r.headers.get("last-modified")) : null;
+    if(!_pageVersionTag){
+      // نسخة الصفحة المفتوحة: نفس الرابط من ذاكرة المتصفح (بدون تحميل جديد). لو الصفحة جات من الذاكرة وهي قديمة، تبان هنا.
+      try{ const c = await fetch(location.pathname + location.search, {cache:"force-cache"}); _pageVersionTag = tagOf(c); try{ c.body && c.body.cancel(); }catch(e){} }catch(e){}
+    }
+    const tag = tagOf(await fetch(location.pathname + "?vcheck=" + Date.now(), {method:"HEAD", cache:"no-store"}));
     if(!tag) return;
     if(!_pageVersionTag){ _pageVersionTag = tag; return; }
     if(tag === _pageVersionTag) return;
