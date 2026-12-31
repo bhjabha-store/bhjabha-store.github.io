@@ -6105,6 +6105,8 @@ async function closeMonthProfit(m){
   state.closedMonths[m] = {closedAt:new Date().toISOString(), data: JSON.parse(JSON.stringify(live))};
   // أرقام صورة تقرير الشهر: تنحفظ مع التثبيت، وقاعدة البيانات تبعتها لتيليجرام أول ما تشوف شهر جديد متثبّت (supabase/report-images.sql)
   try{ state.closedMonths[m].report = monthReportData(m); }catch(e){ console.error("month report data failed", e); }
+  // تثبيت ديسمبر: تقرير السنة كاملة يتبعت PDF لتيليجرام (supabase/year-report.sql)
+  if(m.slice(5,7)==="12"){ try{ requestYearReport(Number(m.slice(0,4))); }catch(e){ console.error("year report data failed", e); } }
   logActivity(`تثبيت أرباح شهر ${monthLabel(m)}`);
   await saveState(); render();
 }
@@ -6150,6 +6152,128 @@ function monthReportData(m){
     sales: r2(cur.sales), profit: r2(cur.profit), qty: r2(cur.qty), delivery: r2(cur.delivery), expenses: r2(cur.expenses), fx: r2(fx),
     net: r2(cur.profit + cur.delivery - cur.expenses + fx),
     days, byCategory, prev: pick(all[prevKey]), history, usd
+  };
+}
+/* ==================== تقرير السنة (PDF في تيليجرام) ====================
+   قاعدة البيانات تشوف state.yearReportRequest جديد، وتبعت التقرير لدالة report-image ترسمه 4 صفحات PDF */
+function requestYearReport(Y){
+  state.yearReportRequest = {year: Y, at: new Date().toISOString(), report: yearReportData(Y)};
+}
+async function sendYearReportNow(Y){
+  if(!(await showCustomConfirm(`نبعتوا تقرير سنة ${Y} (PDF) لقروب تيليجرام توا؟`))) return;
+  try{ requestYearReport(Y); }catch(e){ console.error(e); showToast("ما قدرناش نجهّزوا أرقام التقرير"); return; }
+  logActivity(`طلب إرسال تقرير سنة ${Y} لتيليجرام`);
+  await saveState(); render();
+}
+function yearReportData(Y){
+  const r2 = n=>Math.round((Number(n)||0)*100)/100;
+  const ys = String(Y), inYear = d=>String(d||"").slice(0,4)===ys;
+  const all = monthlyProfitsData();
+  const ps = periodSeriesData("month");
+  const usdOk = !!(state.usd && state.usd.moves);
+  let L = null; try{ if(usdOk) L = usdLedger(); }catch(e){ L = null; }
+  // إعلانات ميتا كل شهر (تكلفتها بالدينار من خزينة الدولار)
+  const adsByMonth = {}; let adsUsd = 0, adsLyd = 0;
+  const u = {boughtUsd:0, boughtLyd:0, spentUsd:0, spentLyd:0, soldUsd:0, soldLyd:0, fx:0}; let usdAny = false;
+  if(L) L.rows.forEach(row=>{
+    const d = row.m.date||""; if(!inYear(d)) return;
+    const v = Number(row.m.usd)||0; usdAny = true;
+    if(row.m.kind==="buy"){ u.boughtUsd += v; u.boughtLyd += row.lydOut; }
+    else if(row.m.kind==="spend"){ u.spentUsd += v; u.spentLyd += row.cost;
+      if(row.m.type==="إعلانات ميتا"){ adsUsd += v; adsLyd += row.cost; const k = d.slice(0,7); adsByMonth[k] = (adsByMonth[k]||0) + row.cost; } }
+    else if(row.m.kind==="sell"){ u.soldUsd += v; u.soldLyd += row.lydIn; u.fx += row.fx; }
+  });
+  const months = [];
+  for(let i=1;i<=12;i++){
+    const k = `${ys}-${String(i).padStart(2,"0")}`, c = all[k], p = ps[k];
+    const row = {month:k};
+    if(c){ Object.assign(row, {sales:r2(c.sales), profit:r2(c.profit), qty:r2(c.qty), delivery:r2(c.delivery), expenses:r2(c.expenses), cardFees:r2(c.cardFees), fx:r2(c.fx)});
+           row.net = r2(c.profit + c.delivery - c.expenses + (Number(c.fx)||0)); }
+    if(p){ row.orders = p.orders||0; row.withdrawn = r2(p.withdrawn); row.repaid = r2(p.repaid); }
+    if(adsByMonth[k]) row.ads = r2(adsByMonth[k]);
+    months.push(row);
+  }
+  const sum = k=>r2(months.reduce((a,m)=>a+(Number(m[k])||0),0));
+  const totals = {sales:sum("sales"), profit:sum("profit"), qty:sum("qty"), delivery:sum("delivery"), expenses:sum("expenses"), cardFees:sum("cardFees"),
+                  fx:sum("fx"), net:sum("net"), withdrawn:sum("withdrawn"), repaid:sum("repaid"), orders:sum("orders")};
+  // السنة اللي فاتت (لو فيها أرقام في المنظومة)
+  let prev = null;
+  Object.keys(all).forEach(k=>{ if(k.slice(0,4)!==String(Y-1)) return; const c = all[k];
+    prev = prev || {sales:0, profit:0, delivery:0, expenses:0, net:0};
+    prev.sales += c.sales; prev.profit += c.profit; prev.delivery += c.delivery; prev.expenses += c.expenses; prev.net += c.profit + c.delivery - c.expenses + (Number(c.fx)||0); });
+  if(prev) Object.keys(prev).forEach(k=>{ prev[k] = r2(prev[k]); });
+  // الأصناف (من أرقام الشهور، المثبّتة منها بأرقامها المثبّتة)
+  const cmap = {};
+  months.forEach(m=>{ const c = all[m.month]; if(!c) return;
+    Object.values(c.byCategory||{}).forEach(x=>{ const n = x.catName||"-"; const o = cmap[n] = cmap[n] || {name:n, qty:0, sales:0, profit:0};
+      o.qty += Number(x.qty)||0; o.sales += Number(x.sales)||0; o.profit += Number(x.profit)||0; }); });
+  const byCategory = Object.values(cmap).map(o=>({name:o.name, qty:r2(o.qty), sales:r2(o.sales), profit:r2(o.profit)}));
+  // المصروفات حسب النوع + عمولة البطاقة
+  const emap = {};
+  state.accounts.expenses.entries.forEach(e=>{ if(!inYear(e.date)) return; const n = String(e.type||"").replace(/\s+/g," ").trim() || "بدون اسم";
+    const o = emap[n] = emap[n] || {name:n, amount:0, count:0}; o.amount += Number(e.amount)||0; o.count++; });
+  const fees = cardCommissionEntries().filter(e=>inYear(e.date)).reduce((a,e)=>a+e.amount,0);
+  if(fees > 0.0001) emap["عمولة البطاقة 1%"] = {name:"عمولة البطاقة 1%", amount:fees, count:0};
+  const expenseTypes = Object.values(emap).map(o=>({name:o.name, amount:r2(o.amount), count:o.count}));
+  // الفواتير حسب حالتها، والمرجوع بالقطع، والمندوبين، وطرابلس وبرا، والزبونات، والألوان والمقاسات
+  const statuses = {done:{n:0,v:0}, partial:{n:0,v:0}, returned:{n:0,v:0}, cancelled:{n:0,v:0}};
+  const add = (k, v)=>{ statuses[k].n++; statuses[k].v += Number(v)||0; };
+  let pieces = 0, piecesTotal = 0; const cour = {}, cities = {tripoli:0, other:0}, cust = {}, colors = {}, sizes = {};
+  const sizeOf = (catId, catName)=>{ const cat = state.categories.find(c=>c.id===catId); const n = String((cat && cat.name) || catName || "");
+    const mm = n.match(/(1\.10|1\.1|1\.30|1\.3|1\.50|1\.5)\s*متر/); if(!mm) return "أصناف ثانية";
+    return {"1.10":"متر وعشرة","1.1":"متر وعشرة","1.30":"متر وثلاثين","1.3":"متر وثلاثين","1.50":"متر وخمسين","1.5":"متر وخمسين"}[mm[1]]; };
+  const sold = (catId, catName, color, price, q)=>{ if(!(q>0)) return;
+    if(color){ const c = String(color).replace(/\s+/g," ").trim(); colors[c] = (colors[c]||0) + q; }
+    const z = sizeOf(catId, catName); const o = sizes[z] = sizes[z] || {name:z, qty:0, sales:0}; o.qty += q; o.sales += (Number(price)||0)*q; };
+  const phoneKey = p=>{ const d = String(p||"").replace(/\D/g,""); return d.length>=9 ? d.slice(-9) : ""; };
+  state.salesInvoices.forEach(inv=>{ if(!inYear(inv.date)) return; add("done", inv.totalAmount);
+    inv.items.forEach(it=>sold(it.catId, it.catName, it.color, it.price, Number(it.qty)||0));
+    const pk = phoneKey(inv.phone1); if(pk) cust[pk] = (cust[pk]||0) + 1; });
+  state.pendingInvoices.forEach(inv=>{
+    if(inv.status==="pending" || inv.status==="shortage") return;
+    if(inv.status==="cancelled"){ if(inYear(inv.cancelledDate||inv.date)) add("cancelled", inv.totalAmount); return; }
+    if(!inYear(inv.resolvedDate||inv.date)) return;
+    inv.items.forEach(it=>{ piecesTotal += Number(it.qty)||0; pieces += Math.max(0, (Number(it.qty)||0) - (it.soldQty||0)); sold(it.catId, it.catName, it.color, it.price, it.soldQty||0); });
+    if(inv.status==="returned"){ add("returned", inv.totalAmount); return; }
+    add(inv.returnedNote && String(inv.returnedNote).startsWith("مرتجع جزئي") ? "partial" : "done", inv.totalAmount);
+    if(inv.status==="resolved"){
+      const n = inv.courierType==="owner" ? "بهاء (توصيل بنفسي)" : ((inv.courierName||"").trim() || "بدون مندوب");
+      const o = cour[n] = cour[n] || {name:n, count:0, delivery:0}; o.count++; o.delivery += Number(inv.deliveryPrice)||0;
+      if(inv.cityGroup==="tripoli") cities.tripoli++; else cities.other++;
+      const pk = phoneKey(inv.phone1); if(pk) cust[pk] = (cust[pk]||0) + 1;
+    }
+  });
+  Object.keys(statuses).forEach(k=>{ statuses[k].v = r2(statuses[k].v); });
+  const cn = Object.values(cust);
+  const customers = {count:cn.length, repeat:cn.filter(n=>n>1).length, repeatOrders:cn.filter(n=>n>1).reduce((a,n)=>a+n,0), max:cn.length?Math.max(...cn):0};
+  // البضاعة آخر السنة والألوان الراكدة (ما تباعتش من 60 يوم)
+  const endDate = `${ys}-12-31` < todayStr() ? `${ys}-12-31` : todayStr();
+  const cut = new Date(endDate+"T12:00:00Z"); cut.setUTCDate(cut.getUTCDate()-60); const cutStr = cut.toISOString().slice(0,10);
+  const stockCats = [], staleList = []; let stockQty = 0, stockVal = 0;
+  state.categories.forEach(cat=>{
+    const t = catTotals(cat);
+    if(t.stock > 0.0001){ stockCats.push({name:cat.name, qty:r2(t.stock), value:r2(t.stockValue)}); stockQty += t.stock; stockVal += t.stockValue; }
+    if(catTracksColors(cat)){
+      const last = {}; t.saleItems.forEach(x=>{ if(x.color && (!last[x.color] || x.date > last[x.color])) last[x.color] = x.date; });
+      Object.keys(cat.colors).forEach(c=>{ const q = effectiveColorQty(cat, c);
+        if(q > 0 && !(last[c] && last[c] >= cutStr)) staleList.push({name:cat.name, color:c, qty:r2(q), value:r2(q*t.avgP)}); });
+    }
+  });
+  staleList.sort((a,b)=>b.value-a.value);
+  const stock = {value:r2(stockVal), qty:r2(stockQty), byCategory:stockCats,
+    stale:{days:60, count:staleList.length, qty:r2(staleList.reduce((a,x)=>a+x.qty,0)), value:r2(staleList.reduce((a,x)=>a+x.value,0)), top:staleList.slice(0,10)}};
+  let usd = null;
+  if(usdAny && L){ Object.keys(u).forEach(k=>{ u[k] = r2(u[k]); }); usd = Object.assign(u, {endBalance:r2(L.total), avgRate: Math.round((L.avg||0)*1000)/1000}); }
+  const cw = cashWithdrawnRemaining();
+  return {
+    year: Y, generatedAt: new Date().toISOString(), months, totals, prev, byCategory, expenseTypes, statuses,
+    couriers: Object.values(cour).map(o=>({name:o.name, count:o.count, delivery:r2(o.delivery)})),
+    cities, customers, returns:{pieces:r2(pieces), piecesTotal:r2(piecesTotal)},
+    colors: Object.keys(colors).map(n=>({name:n, qty:r2(colors[n])})).sort((a,b)=>b.qty-a.qty).slice(0,15),
+    sizes: Object.values(sizes).map(o=>({name:o.name, qty:r2(o.qty), sales:r2(o.sales)})),
+    stock, usd, ads: (adsUsd || adsLyd) ? {usd:r2(adsUsd), lyd:r2(adsLyd)} : null,
+    balances:{cash:r2(accountBalance('cash')), card:r2(accountBalance('card')), transfers:r2(accountBalance('transfers'))},
+    withdrawnRemaining: r2(cw.remaining)
   };
 }
 async function reopenMonthProfit(m){
@@ -6270,6 +6394,19 @@ function renderMonthlyProfits(){
         <table><thead><tr><th>الشهر</th><th>عدد القطع</th><th>المبيعات</th><th>ربح الأصناف</th><th>التوصيل</th><th>المصروفات</th>${hasFx?"<th>ربح/خسارة صرف الدولار</th>":""}<th>الصافي</th><th>تفاصيل</th></tr></thead>
         <tbody>${rows}</tbody></table>
       </div>
+    </div>${yearReportSectionHtml()}`;
+}
+/* زر إرسال تقرير السنة يدوياً: يطلع لكل سنة ديسمبرها مثبّت (التقرير يتبعت وحده مع تثبيت ديسمبر) */
+function yearReportSectionHtml(){
+  if(currentRole==="viewer") return "";
+  const years = Object.keys(state.closedMonths||{}).filter(k=>k.slice(5,7)==="12").map(k=>Number(k.slice(0,4))).sort((a,b)=>b-a);
+  if(!years.length) return "";
+  const req = state.yearReportRequest;
+  const last = req && req.at ? `آخر طلب: تقرير سنة ${req.year} — ${new Date(req.at).toLocaleString("ar-LY",{timeZone:"Africa/Tripoli"})}` : "";
+  return `<div class="section">
+      <div class="section-title">📄 تقرير السنة</div>
+      <div class="section-hint">تقرير السنة يتبعت PDF لقروب تيليجرام وحده أول ما تثبّت شهر ديسمبر. لو تبي تبعته مرة ثانية، اضغط هنا. ${esc(last)}</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">${years.map(Y=>`<button class="btn ghost" onclick="sendYearReportNow(${Y})">📄 ابعت تقرير سنة ${Y}</button>`).join("")}</div>
     </div>`;
 }
 
