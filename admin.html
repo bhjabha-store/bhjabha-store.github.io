@@ -4382,6 +4382,35 @@ function dailyReportData(){
   const cnt = st=>live.filter(i=>i.deliveryStage===st).length;
   const day = periodSeriesData("day")[today] || {profit:0, delivery:0, expenses:0};
   const r2 = n=>Math.round((Number(n)||0)*100)/100;
+  // عدد الطلبيات المسوّاة اليوم اللي تباعت منها قطعة على الأقل (الراجعة كاملة ما تنحسبش)
+  let soldOrders = 0, returnsToday = 0, returnsValue = 0, cancelledToday = 0;
+  state.salesInvoices.forEach(inv=>{ if(inv.date===today && inv.items.some(it=>(Number(it.qty)||0)>0)) soldOrders++; });
+  state.pendingInvoices.forEach(inv=>{
+    if(inv.status==="pending" || inv.status==="shortage") return;
+    if(inv.status==="cancelled"){ if((inv.cancelledDate||inv.date)===today) cancelledToday++; return; }
+    if((inv.resolvedDate||inv.date)!==today) return;
+    if(inv.items.some(it=>(it.soldQty||0)>0)) soldOrders++;
+    // المرتجعات: الفواتير اللي تسوّت اليوم ورجع منها شي (كامل أو جزئي)، وقيمة القطع الراجعة
+    let back = 0;
+    inv.items.forEach(it=>{ const q = Math.max(0, (Number(it.qty)||0) - (it.soldQty||0)); back += (Number(it.price)||0)*q; });
+    if(back > 0.0001 || inv.status==="returned"){ returnsToday++; returnsValue += back; }
+  });
+  // أرباح المبيعات للشهر لتوا والشهر اللي فات (ربح المبيعات بس، مش الصافي)
+  const months = periodSeriesData("month");
+  const mKey = today.slice(0,7);
+  const pd = new Date(mKey+"-01T12:00:00Z"); pd.setUTCMonth(pd.getUTCMonth()-1);
+  const lastKey = pd.toISOString().slice(0,7);
+  // الكاش اللي حصّله كل مندوب/شركة في طلبيات مسلّمة وما تسوّتش
+  const cmap = {};
+  live.filter(i=>i.deliveryStage==="delivered").forEach(inv=>{
+    const n = (inv.courierName||"").trim() || "بدون اسم";
+    const cash = ((inv.courierResolution && inv.courierResolution.payments)||[]).reduce((s,p)=>s+((p.account||"cash")==="cash" ? (Number(p.amount)||0) : 0), 0);
+    if(!cmap[n]) cmap[n] = {name:n, amount:0, count:0};
+    cmap[n].amount += cash; cmap[n].count++;
+  });
+  const couriers = Object.values(cmap).map(c=>({name:c.name, amount:r2(c.amount), count:c.count})).sort((a,b)=>b.amount-a.amount);
+  let usd = null;
+  try{ if(state.usd){ const L = usdLedger(); usd = {cash:r2(L.bal.cash), card:r2(L.bal.card), meta:r2(L.bal.meta), avgRate: Math.round((L.avg||0)*1000)/1000}; } }catch(e){ console.error("usd snapshot failed", e); }
   return {
     date: today, at: new Date().toISOString(),
     sold: r2(sold), soldQty: r2(soldQty),
@@ -4390,7 +4419,10 @@ function dailyReportData(){
     profit: r2(day.profit), delivery: r2(day.delivery), expenses: r2(day.expenses),
     net: r2(day.profit + day.delivery - day.expenses), // نفس تعريف لوحة المؤشرات: ربح + توصيل − مصروفات
     cash: r2(accountBalance('cash')), card: r2(accountBalance('card')), transfers: r2(accountBalance('transfers')),
-    shortages: shortageRows().length
+    shortages: shortageRows().length,
+    soldOrders, returnsToday, returnsValue: r2(returnsValue), cancelledToday,
+    month: mKey, monthProfit: r2((months[mKey]||{}).profit), lastMonthProfit: r2((months[lastKey]||{}).profit),
+    couriers, usd
   };
 }
 function dailyReportText(){
@@ -6065,8 +6097,54 @@ async function closeMonthProfit(m){
   const live = monthlyProfitsLive()[m]; if(!live) return;
   if(!state.closedMonths) state.closedMonths = {};
   state.closedMonths[m] = {closedAt:new Date().toISOString(), data: JSON.parse(JSON.stringify(live))};
+  // أرقام صورة تقرير الشهر: تنحفظ مع التثبيت، وقاعدة البيانات تبعتها لتيليجرام أول ما تشوف شهر جديد متثبّت (supabase/report-images.sql)
+  try{ state.closedMonths[m].report = monthReportData(m); }catch(e){ console.error("month report data failed", e); }
   logActivity(`تثبيت أرباح شهر ${monthLabel(m)}`);
   await saveState(); render();
+}
+/* أرقام صورة تقرير الشهر: البطاقات، ربح كل يوم، الأصناف، مقارنة بالشهر اللي فات، آخر 6 شهور، وخزينة الدولار */
+function monthReportData(m){
+  const r2 = n=>Math.round((Number(n)||0)*100)/100;
+  const all = monthlyProfitsData();
+  const cur = all[m] || {sales:0, profit:0, qty:0, delivery:0, expenses:0, fx:0, byCategory:{}};
+  const [Y, M] = m.split("-").map(Number);
+  const daysInMonth = new Date(Date.UTC(Y, M, 0)).getUTCDate();
+  const dayMap = periodSeriesData("day");
+  const days = [];
+  for(let d=1; d<=daysInMonth; d++){
+    const row = dayMap[`${m}-${String(d).padStart(2,"0")}`];
+    if(row && (row.profit || row.sales)) days.push({day:d, profit:r2(row.profit), sales:r2(row.sales)});
+  }
+  const orders = ((periodSeriesData("month")[m])||{}).orders || 0;
+  const pd = new Date(Date.UTC(Y, M-2, 15)); const prevKey = pd.toISOString().slice(0,7);
+  const pick = x=>x ? {sales:r2(x.sales), profit:r2(x.profit), delivery:r2(x.delivery), expenses:r2(x.expenses)} : null;
+  const history = Object.keys(all).filter(k=>k && k<=m).sort().slice(-6).map(k=>({month:k, profit:r2(all[k].profit)}));
+  const byCategory = Object.values(cur.byCategory||{}).map(c=>({name:c.catName, qty:r2(c.qty), sales:r2(c.sales), profit:r2(c.profit)}));
+  const fx = Number(cur.fx)||0;
+  let usd = null;
+  try{
+    if(state.usd && m >= String(state.usd.startDate||USD_DEFAULT_START).slice(0,7)){
+      const L = usdLedger();
+      const u = {boughtUsd:0, boughtLyd:0, spentUsd:0, spentLyd:0, soldUsd:0, soldLyd:0, fx:0};
+      L.rows.forEach(row=>{
+        if((row.m.date||"").slice(0,7)!==m) return;
+        const v = Number(row.m.usd)||0;
+        if(row.m.kind==="buy"){ u.boughtUsd += v; u.boughtLyd += row.lydOut; }
+        else if(row.m.kind==="spend"){ u.spentUsd += v; u.spentLyd += row.cost; }
+        else if(row.m.kind==="sell"){ u.soldUsd += v; u.soldLyd += row.lydIn; u.fx += row.fx; }
+      });
+      const end = `${m}-${String(daysInMonth).padStart(2,"0")}`;
+      const E = usdLedger(state.usd.moves.filter(x=>(x.date||"")<=end));
+      Object.keys(u).forEach(k=>{ u[k] = r2(u[k]); });
+      usd = Object.assign(u, {endBalance:r2(E.total), avgRate: Math.round((E.avg||0)*1000)/1000});
+    }
+  }catch(e){ console.error("usd month report failed", e); }
+  return {
+    month: m, daysInMonth, orders,
+    sales: r2(cur.sales), profit: r2(cur.profit), qty: r2(cur.qty), delivery: r2(cur.delivery), expenses: r2(cur.expenses), fx: r2(fx),
+    net: r2(cur.profit + cur.delivery - cur.expenses + fx),
+    days, byCategory, prev: pick(all[prevKey]), history, usd
+  };
 }
 async function reopenMonthProfit(m){
   if(!(await showCustomConfirm(`فك تثبيت شهر ${monthLabel(m)}؟ سيعود لحسابه الحي.`))) return;
