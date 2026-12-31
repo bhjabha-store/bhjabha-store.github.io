@@ -309,14 +309,14 @@ async function ensureAssets() {
     } catch (_) { logoUri = ""; } // بدون شعار أحسن من بدون صورة
   }
 }
-export async function renderPng(kind: string, data: any): Promise<Uint8Array> {
+async function renderPng(kind: string, data: any): Promise<Uint8Array> {
   await ensureAssets();
   const r = Object.assign({}, data, { logo: logoUri || null });
   const svg = kind === "month" ? monthSvg(r) : dailySvg(r);
   const resvg = new Resvg(svg, { font: { fontBuffers: [fontBuf!], loadSystemFonts: false, defaultFontFamily: "Cairo" } });
   return resvg.render().asPng();
 }
-export { dailySvg, monthSvg };
+
 
 function caption(kind: string, data: any): string {
   if (kind === "month") {
@@ -387,4 +387,4 @@ async function handle(req: Request): Promise<Response> {
   }
 }
 
-if (import.meta.main) Deno.serve(handle);
+Deno.serve(handle);
