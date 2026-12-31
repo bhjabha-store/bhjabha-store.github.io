@@ -3371,7 +3371,7 @@ function renderCore(){
   const main = document.getElementById("main");
   let title="", sub="", body="";
   if(currentView==="dashboard"){ title="الرئيسية"; sub="نظرة عامة على كل الأصناف والحسابات"; body=renderDashboard(); }
-  else if(currentView==="periods"){ title="📊 لوحة المؤشرات"; sub="المبيعات والأرباح والمصروفات والمسحوبات والتوصيل — يومياً وأسبوعياً وشهرياً"; body=renderPeriodDashboard(); }
+  else if(currentView==="periods"){ title="📊 لوحة المؤشرات"; sub="المبيعات والأرباح والتوصيل والمصروفات والصافي والمسحوبات والمسدد — يومياً وأسبوعياً وشهرياً"; body=renderPeriodDashboard(); }
   else if(currentView==="reps"){ title="👥 المندوبين"; sub="إدارة أسماء المندوبين وأرقامهم السرية لدخول بوابة التوصيل"; body=renderRepsPage(); }
   else if(currentView==="purchases"){ title="المشتريات"; sub="فاتورة شراء واحدة يمكن أن تضم أكثر من صنف"; body=renderPurchasesPage(); }
   else if(currentView==="sales"){ title="المبيعات"; sub="فاتورة بيع واحدة يمكن أن تضم أكثر من صنف — مع بيانات العميل"; body=renderSalesPage(); }
@@ -3469,7 +3469,7 @@ function periodWindowKeys(mode){
 }
 function periodSeriesData(mode){
   const map = {};
-  const row = k=>{ if(!map[k]) map[k] = {orders:0, sales:0, profit:0, expenses:0, withdrawn:0, delivery:0, stDone:0, stPartial:0, stReturned:0, stCancelled:0, cardFees:0}; return map[k]; };
+  const row = k=>{ if(!map[k]) map[k] = {orders:0, sales:0, profit:0, expenses:0, withdrawn:0, repaid:0, delivery:0, stDone:0, stPartial:0, stReturned:0, stCancelled:0, cardFees:0}; return map[k]; };
   const addSale = (date, catId, price, qty)=>{
     const k = periodKeyOf(date, mode); if(!k) return;
     const cat = state.categories.find(c=>c.id===catId); const avgP = cat ? catTotals(cat).avgP : 0;
@@ -3494,6 +3494,8 @@ function periodSeriesData(mode){
   state.accounts.expenses.entries.forEach(e=>{ const k = periodKeyOf(e.date, mode); if(k) row(k).expenses += Number(e.amount)||0; });
   cardCommissionEntries().forEach(e=>{ const k = periodKeyOf(e.date, mode); if(k){ const r = row(k); r.cardFees += e.amount; r.expenses += e.amount; } });
   state.accounts.cashWithdrawn.withdrawals.forEach(e=>{ const k = periodKeyOf(e.date, mode); if(k) row(k).withdrawn += Number(e.amount)||0; });
+  // المسدد: ما رجّعه بهاء من المسحوبات الشخصية (صفحة «المبلغ المسحوب») — ما يدخلش الصافي
+  state.accounts.cashWithdrawn.repayments.forEach(e=>{ const k = periodKeyOf(e.date, mode); if(k) row(k).repaid += Number(e.amount)||0; });
   state.accounts.delivery.entries.forEach(e=>{ const k = periodKeyOf(e.date, mode); if(k) row(k).delivery += Number(e.amount)||0; });
   return map;
 }
@@ -3501,8 +3503,9 @@ function renderPeriodDashboard(){
   const mode = pdPeriodMode;
   const data = periodSeriesData(mode);
   const keys = periodWindowKeys(mode);
-  const zero = {orders:0, sales:0, profit:0, expenses:0, withdrawn:0, delivery:0, stDone:0, stPartial:0, stReturned:0, stCancelled:0, cardFees:0};
-  const get = k=>data[k]||zero;
+  const zero = {orders:0, sales:0, profit:0, expenses:0, withdrawn:0, repaid:0, delivery:0, stDone:0, stPartial:0, stReturned:0, stCancelled:0, cardFees:0};
+  const net = r=>r.profit + r.delivery - r.expenses;
+  const get = k=>{ const r = data[k]||zero; return Object.assign({}, r, {net: net(r)}); };
   const cur = get(keys[0]), prev = get(keys[1]);
   const curName = mode==="day" ? "اليوم" : mode==="week" ? "هذا الأسبوع" : mode==="year" ? "هذه السنة" : "هذا الشهر";
   const prevName = mode==="day" ? "أمس" : mode==="week" ? "الأسبوع الماضي" : mode==="year" ? "السنة الماضية" : "الشهر الماضي";
@@ -3513,11 +3516,12 @@ function renderPeriodDashboard(){
       <div class="kpi-value ${accent==='gold'?'gold':accent==='teal'?'teal':accent==='danger'?'danger':''}">${fmt(a)}</div>
       <div style="font-size:11px;margin-top:4px;color:${better?'var(--teal)':'var(--danger)'};">${delta(a,b)} عن ${prevName} (${fmt(b)})</div></div>`;
   };
-  const net = r=>r.profit + r.delivery - r.expenses;
-  const rows = keys.map(k=>{ const r = get(k); const n = net(r); return `<tr>
+  // الترتيب: ربح الأصناف، التوصيل، المصروفات، الصافي، بعدين المسحوبات والمسدد (برا الصافي)
+  const rows = keys.map(k=>{ const r = get(k); const n = r.net; return `<tr>
     <td>${esc(periodLabel(k,mode))}</td><td>${fmtNum(r.orders)}</td><td>${fmt(r.sales)}</td>
-    <td class="ledger-flow ${r.profit>=0?'pos':'neg'}">${fmt(r.profit)}</td><td>${fmt(r.delivery)}</td><td>${fmt(r.expenses)}${r.cardFees>0.0001?`<div style="font-size:10.5px;color:var(--muted);">منها عمولة بطاقة ${fmtNum(r.cardFees)}</div>`:""}</td><td>${fmt(r.withdrawn)}</td>
-    <td class="ledger-flow ${n>=0?'pos':'neg'}" style="font-weight:800;">${fmt(n)}</td></tr>`; }).join("");
+    <td class="ledger-flow ${r.profit>=0?'pos':'neg'}">${fmt(r.profit)}</td><td>${fmt(r.delivery)}</td><td style="color:var(--danger);">${fmt(r.expenses)}${r.cardFees>0.0001?`<div style="font-size:10.5px;color:var(--muted);">منها عمولة بطاقة ${fmtNum(r.cardFees)}</div>`:""}</td>
+    <td class="ledger-flow ${n>=0?'pos':'neg'}" style="font-weight:800;">${fmt(n)}</td>
+    <td style="color:var(--danger);">${fmt(r.withdrawn)}</td><td>${fmt(r.repaid)}</td></tr>`; }).join("");
   const stTotal = r=>r.stDone + r.stPartial + r.stReturned + r.stCancelled;
   const stRows = keys.map(k=>{ const r = get(k); return `<tr>
     <td>${esc(periodLabel(k,mode))}</td><td style="font-weight:800;">${fmtNum(stTotal(r))}</td><td>${fmtNum(r.stDone)}</td><td>${fmtNum(r.stPartial)}</td><td>${fmtNum(r.stReturned)}</td><td>${fmtNum(r.stCancelled)}</td></tr>`; }).join("");
@@ -3545,7 +3549,9 @@ function renderPeriodDashboard(){
       ${kpi("ربح الأصناف","profit","gold",false)}
       ${kpi("التوصيل","delivery","teal",false)}
       ${kpi("المصروفات","expenses","danger",true)}
+      ${kpi("الصافي","net","wine",false)}
       ${kpi("المسحوبات","withdrawn","danger",true)}
+      ${kpi("المسدد","repaid","teal",false)}
     </div>
     <div class="two-col">
       <div class="section"><div class="section-title">💳 المبيعات</div>${svgBarChart(lbl, chron.map(k=>get(k).sales), "#3E7C74")}</div>
@@ -3553,8 +3559,8 @@ function renderPeriodDashboard(){
     </div>
     <div class="section">
       <div class="section-title">📋 التفصيل (الأحدث أولاً)</div>
-      <div class="section-hint">المبيعات = ما سُوّي وبيع فعلاً. الربح = (سعر البيع − متوسط سعر الشراء الحالي) × الكمية. الصافي = ربح + توصيل − مصروفات (المصروفات تشمل عمولة البطاقة 1%، والمسحوبات الشخصية لا تدخل الصافي). الأسبوع يبدأ يوم السبت.</div>
-      <div class="table-wrap"><table><thead><tr><th>الفترة</th><th>الطلبات</th><th>المبيعات</th><th>ربح الأصناف</th><th>التوصيل</th><th>المصروفات</th><th>المسحوبات</th><th>الصافي</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <div class="section-hint">المبيعات = ما سُوّي وبيع فعلاً. الربح = (سعر البيع − متوسط سعر الشراء الحالي) × الكمية. الصافي = ربح + توصيل − مصروفات (المصروفات تشمل عمولة البطاقة 1%، والمسحوبات الشخصية والمسدد منها لا يدخلوا الصافي). المسدد = اللي رجّعته من المسحوبات في الفترة (من صفحة «المبلغ المسحوب»). الأسبوع يبدأ يوم السبت.</div>
+      <div class="table-wrap"><table><thead><tr><th>الفترة</th><th>الطلبات</th><th>المبيعات</th><th>ربح الأصناف</th><th>التوصيل</th><th>المصروفات</th><th>الصافي</th><th>المسحوبات</th><th>المسدد</th></tr></thead><tbody>${rows}</tbody></table></div>
     </div>
     ${statusHtml}`;
 }
