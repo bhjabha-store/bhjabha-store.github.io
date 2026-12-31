@@ -6106,9 +6106,11 @@ async function closeMonthProfit(m){
   // أرقام صورة تقرير الشهر: تنحفظ مع التثبيت، وقاعدة البيانات تبعتها لتيليجرام أول ما تشوف شهر جديد متثبّت (supabase/report-images.sql)
   try{ state.closedMonths[m].report = monthReportData(m); }catch(e){ console.error("month report data failed", e); }
   // تثبيت ديسمبر: تقرير السنة كاملة يتبعت PDF لتيليجرام (supabase/year-report.sql)
-  if(m.slice(5,7)==="12"){ try{ requestYearReport(Number(m.slice(0,4))); }catch(e){ console.error("year report data failed", e); } }
+  let yearReq = null;
+  if(m.slice(5,7)==="12"){ try{ yearReq = requestYearReport(Number(m.slice(0,4))); }catch(e){ console.error("year report data failed", e); } }
   logActivity(`تثبيت أرباح شهر ${monthLabel(m)}`);
   await saveState(); render();
+  if(yearReq) sendYearPdfFromHere(yearReq);
 }
 /* أرقام صورة تقرير الشهر: البطاقات، ربح كل يوم، الأصناف، مقارنة بالشهر اللي فات، آخر 6 شهور، وخزينة الدولار */
 function monthReportData(m){
@@ -6155,15 +6157,62 @@ function monthReportData(m){
   };
 }
 /* ==================== تقرير السنة (PDF في تيليجرام) ====================
-   قاعدة البيانات تشوف state.yearReportRequest جديد، وتبعت التقرير لدالة report-image ترسمه 4 صفحات PDF */
+   المنظومة تحفظ طلب التقرير (قاعدة البيانات تسجّله، supabase/year-report.sql)، وبعدين ترسم الـ PDF هنا على الجهاز
+   (year-report-draw.js) وتبعته لدالة report-image مع رقم سري، والدالة تبعته للقروب. لو ما وصلش، يتبعت ملخص نص بعد 4 دقايق. */
 function requestYearReport(Y){
-  state.yearReportRequest = {year: Y, at: new Date().toISOString(), report: yearReportData(Y)};
+  const nb = new Uint8Array(16); crypto.getRandomValues(nb);
+  const nonce = Array.from(nb, b=>b.toString(16).padStart(2,"0")).join("");
+  const report = Object.assign(yearReportData(Y), {nonce});
+  state.yearReportRequest = {year: Y, at: new Date().toISOString(), report};
+  return state.yearReportRequest;
 }
 async function sendYearReportNow(Y){
-  if(!(await showCustomConfirm(`نبعتوا تقرير سنة ${Y} (PDF) لقروب تيليجرام توا؟`))) return;
-  try{ requestYearReport(Y); }catch(e){ console.error(e); showToast("ما قدرناش نجهّزوا أرقام التقرير"); return; }
+  if(!(await showCustomConfirm(`نبعتوا تقرير سنة ${Y} (PDF) لقروب تيليجرام توا؟\nخلّي الصفحة مفتوحة لين يكمل (ثواني).`))) return;
+  let req;
+  try{ req = requestYearReport(Y); }catch(e){ console.error(e); showToast("ما قدرناش نجهّزوا أرقام التقرير"); return; }
   logActivity(`طلب إرسال تقرير سنة ${Y} لتيليجرام`);
   await saveState(); render();
+  sendYearPdfFromHere(req);
+}
+let _yearPdfLibs = null;
+async function loadYearPdfLibs(){
+  if(_yearPdfLibs) return _yearPdfLibs;
+  const [rv, pl, draw, fontBuf, logoBuf] = await Promise.all([
+    import("https://cdn.jsdelivr.net/npm/@resvg/resvg-wasm@2.6.2/index.mjs"),
+    import("https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.esm.min.js"),
+    import(new URL("year-report-draw.js?v=1", location.href).href),
+    fetch(new URL("fonts/Cairo.ttf", location.href)).then(r=>{ if(!r.ok) throw new Error("font"); return r.arrayBuffer(); }),
+    fetch(new URL("invoice-logo.png", location.href)).then(r=>r.ok ? r.arrayBuffer() : null).catch(()=>null),
+  ]);
+  await rv.initWasm(fetch("https://cdn.jsdelivr.net/npm/@resvg/resvg-wasm@2.6.2/index_bg.wasm"));
+  let logo = null;
+  if(logoBuf){ const b = new Uint8Array(logoBuf); let bin = ""; for(let i=0;i<b.length;i+=0x8000) bin += String.fromCharCode(...b.subarray(i, i+0x8000)); logo = "data:image/png;base64," + btoa(bin); }
+  _yearPdfLibs = {Resvg: rv.Resvg, PDFDocument: pl.PDFDocument, buildYearPdf: draw.buildYearPdf, font: new Uint8Array(fontBuf), logo};
+  return _yearPdfLibs;
+}
+async function sendYearPdfFromHere(req){
+  if(!req || !req.report || !currentSupabaseUrl || !currentSupabaseKey) return;
+  showToast(`📄 جاري تجهيز تقرير سنة ${req.year}… خلّي الصفحة مفتوحة`);
+  try{
+    try{ await flushSaveState(); }catch(e){}
+    const L = await loadYearPdfLibs();
+    const pdf = await L.buildYearPdf(req.report, L);
+    let bin = ""; for(let i=0;i<pdf.length;i+=0x8000) bin += String.fromCharCode(...pdf.subarray(i, i+0x8000));
+    const body = JSON.stringify({nonce: req.report.nonce, year_pdf: btoa(bin)});
+    const url = currentSupabaseUrl.replace(/\/+$/,"") + "/functions/v1/report-image";
+    // قاعدة البيانات تسجّل الطلب مع الحفظ؛ لو الدالة قالت ما فيش، نستنوا شوية ونعاودوا
+    for(let i=0;i<5;i++){
+      const res = await fetch(url, {method:"POST", headers:{"Content-Type":"application/json", "apikey": currentSupabaseKey}, body});
+      const txt = await res.text();
+      if(res.ok && txt==="sent"){ showToast(`✅ تقرير سنة ${req.year} تبعت لتيليجرام`); return; }
+      if(!res.ok) throw new Error(`HTTP ${res.status} ${txt}`);
+      await new Promise(r=>setTimeout(r, 3000));
+    }
+    throw new Error("no pending request");
+  }catch(e){
+    console.error("year pdf failed", e);
+    showToast(`⚠ ما قدرناش نبعتوا تقرير سنة ${req.year} PDF. يجيك ملخص نص في القروب بعد شوية.`);
+  }
 }
 function yearReportData(Y){
   const r2 = n=>Math.round((Number(n)||0)*100)/100;
@@ -6405,7 +6454,7 @@ function yearReportSectionHtml(){
   const last = req && req.at ? `آخر طلب: تقرير سنة ${req.year} — ${new Date(req.at).toLocaleString("ar-LY",{timeZone:"Africa/Tripoli"})}` : "";
   return `<div class="section">
       <div class="section-title">📄 تقرير السنة</div>
-      <div class="section-hint">تقرير السنة يتبعت PDF لقروب تيليجرام وحده أول ما تثبّت شهر ديسمبر. لو تبي تبعته مرة ثانية، اضغط هنا. ${esc(last)}</div>
+      <div class="section-hint">تقرير السنة يتبعت PDF لقروب تيليجرام وحده أول ما تثبّت شهر ديسمبر (خلّي الصفحة مفتوحة ثواني لين يطلعلك ✅). لو تبي تبعته مرة ثانية، اضغط هنا. ${esc(last)}</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">${years.map(Y=>`<button class="btn ghost" onclick="sendYearReportNow(${Y})">📄 ابعت تقرير سنة ${Y}</button>`).join("")}</div>
     </div>`;
 }
