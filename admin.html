@@ -6222,7 +6222,10 @@ function monthLockCellHtml(m,row){
       <button class="btn ghost" onclick="reopenMonthProfit('${m}')">🔓 فك التثبيت</button>`;
   }
   const cur = todayStr().slice(0,7);
-  if(m>=cur) return `<div style="font-size:11.5px;color:var(--muted);">شهر جارٍ (حي)</div>`;
+  // آخر يوم في الشهر من الساعة 10 بالليل (بتوقيت طرابلس) يقدر يثبّت الشهر الجاري، زي ما يقول التذكير
+  const tp = tripoliNowParts(), p2 = n=>String(n).padStart(2,"0");
+  const lastNight = m===`${tp.y}-${p2(tp.m)}` && tp.d===new Date(Date.UTC(tp.y, tp.m, 0)).getUTCDate() && tp.h>=22;
+  if(m>cur || (m===cur && !lastNight)) return `<div style="font-size:11.5px;color:var(--muted);">شهر جارٍ (حي)</div>`;
   return `<div><button class="btn ghost" onclick="closeMonthProfit('${m}')">🔒 تثبيت الشهر</button></div>`;
 }
 function renderMonthlyProfits(){
