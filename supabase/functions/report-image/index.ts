@@ -659,12 +659,27 @@ async function ensureAssets() {
     } catch (_) { logoUri = ""; } // بدون شعار أحسن من بدون صورة
   }
 }
+// الرسم ياخذ ذاكرة هلبة: تقرير واحد في المرة (مثلاً تثبيت ديسمبر يطلب تقرير الشهر وتقرير السنة مع بعض)
+let renderChain: Promise<unknown> = Promise.resolve();
+function oneAtATime<T>(fn: () => Promise<T>): Promise<T> {
+  const p = renderChain.then(fn, fn);
+  renderChain = p.catch(() => {});
+  return p;
+}
+function svgToPng(svg: string, width?: number): Uint8Array {
+  const opts: any = { font: { fontBuffers: [fontBuf!], loadSystemFonts: false, defaultFontFamily: "Cairo" } };
+  if (width) opts.fitTo = { mode: "width", value: width };
+  const resvg = new Resvg(svg, opts);
+  const img = resvg.render();
+  const png = img.asPng();
+  try { img.free(); } catch (_) { /* */ }
+  try { resvg.free(); } catch (_) { /* */ }
+  return png;
+}
 async function renderPng(kind: string, data: any): Promise<Uint8Array> {
   await ensureAssets();
   const r = Object.assign({}, data, { logo: logoUri || null });
-  const svg = kind === "month" ? monthSvg(r) : dailySvg(r);
-  const resvg = new Resvg(svg, { font: { fontBuffers: [fontBuf!], loadSystemFonts: false, defaultFontFamily: "Cairo" } });
-  return resvg.render().asPng();
+  return svgToPng(kind === "month" ? monthSvg(r) : dailySvg(r));
 }
 
 
@@ -674,10 +689,11 @@ async function renderYearPdf(data: any): Promise<Uint8Array> {
   const r = Object.assign({}, data, { logo: logoUri || null });
   const doc = await PDFDocument.create();
   doc.setTitle(`تقرير سنة ${data.year || ""}`); doc.setAuthor("متجر بحجابها");
-  for (const svg of yearSvgs(r)) {
-    const resvg = new Resvg(svg, { fitTo: { mode: "width", value: 1350 }, font: { fontBuffers: [fontBuf!], loadSystemFonts: false, defaultFontFamily: "Cairo" } });
-    const png = resvg.render().asPng();
-    try { resvg.free(); } catch (_) { /* */ }
+  const svgs = yearSvgs(r);
+  for (let i = 0; i < svgs.length; i++) {
+    // كل صفحة بعرضها العادي (1080)، ونرموا الـ SVG بعد ما نرسموه باش الذاكرة ما تتجمعش
+    const png = svgToPng(svgs[i]);
+    svgs[i] = "";
     const img = await doc.embedPng(png);
     const w = 595, h = img.height * w / img.width;
     doc.addPage([w, h]).drawImage(img, { x: 0, y: 0, width: w, height: h });
@@ -752,7 +768,7 @@ async function handle(req: Request): Promise<Response> {
     const { kind, data } = rows[0];
     try {
       const isYear = kind === "year";
-      const file = isYear ? await renderYearPdf(data) : await renderPng(kind, data);
+      const file = await oneAtATime(() => isYear ? renderYearPdf(data) : renderPng(kind, data));
       const bot = await sql`select bot_token from private.telegram_bot where id = 1`;
       const chats = await sql`select chat_id from private.telegram_chats where daily_report`;
       if (!bot.length || !bot[0].bot_token) throw new Error("no bot token");
