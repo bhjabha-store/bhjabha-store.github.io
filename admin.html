@@ -552,10 +552,6 @@ function catLabelById(catId, fallback){
 function catSearchText(cat){
   return [catFullLabel(cat), cat.name, cat.size ? normSizeKey(cat.size) : "", cat.print||""].join(" ");
 }
-function catDefaultPrice(cat){
-  const p = cat ? Number(cat.onlinePrice) : 0;
-  return p > 0 ? p : "";
-}
 
 /* اسم الصنف الكامل في الفواتير (من الصنف الحالي، وإلا الاسم المحفوظ) */
 function itemFullLabel(it){
@@ -1959,7 +1955,7 @@ function handleBarcodeScan(context, code){
 
     const priceEl = document.getElementById(context+"_item_price");
     const qtyEl = document.getElementById(context+"_item_qty");
-    if(priceEl) priceEl.value = context==="pd" ? catDefaultPrice(cat) : "";
+    if(priceEl) priceEl.value = "";
     if(qtyEl){ qtyEl.value = ""; qtyEl.focus(); }
   } else if(context==="resolve"){
     const idx = resolveDraftItems.findIndex(it=>it.catId===found.catId && (it.color||"")===color);
@@ -4302,7 +4298,7 @@ function fieldsEditorHtml(c){
       <div class="field"><label>المقاس</label>${sizeSelectHtml("fe_size", c.fieldsSet ? c.size : (proposeItemFields(c)||{}).size)}</div>
       <div class="field"><label>الطبعة</label>${printSelectHtml("fe_print", c.fieldsSet ? (c.print||"") : ((proposeItemFields(c)||{}).print||""))}</div>
       <div class="field"><label>اسم إضافي (اختياري)</label><input type="text" id="fe_extra" value="${esc(c.fieldsSet ? (c.extra||"") : ((proposeItemFields(c)||{extra:c.name}).extra||""))}" placeholder="مثلاً: نقاب اراك"></div>
-      <div class="field"><label>سعر البيع (يطلع وحده في الفاتورة والمتجر)</label><input type="number" step="0.01" id="fe_price" value="${c.onlinePrice!==null&&c.onlinePrice!==undefined?esc(c.onlinePrice):''}"></div>
+      <div class="field"><label>سعر المتجر (الفاتورة تكتب سعرها بإيدك)</label><input type="number" step="0.01" id="fe_price" value="${c.onlinePrice!==null&&c.onlinePrice!==undefined?esc(c.onlinePrice):''}"></div>
     </div>
     <div style="display:flex;gap:6px;">
       <button class="btn" onclick="saveItemFields('${c.id}')">💾 حفظ</button>
@@ -6009,7 +6005,7 @@ function renderPendingPage(){
         <div class="section-hint">تظهر كل الألوان مع حالتها — يمكنك اختيار لون "نواقص" أو "قطعة واحدة" أيضاً، وستُصنَّف الفاتورة تلقائياً "بها نواقص" حتى يتوفر</div>
         <div class="form-row">
           <div class="field"><label>اللون</label><select id="pd_item_color">${saleColorSelectOptions(defaultCat)}</select></div>
-          <div class="field"><label>سعر القطعة</label><input type="number" step="0.01" id="pd_item_price" value="${catDefaultPrice(state.categories.find(c=>c.id===defaultCat))}"></div>
+          <div class="field"><label>سعر القطعة</label><input type="number" step="0.01" id="pd_item_price"></div>
           <div class="field"><label>العدد</label><input type="number" step="1" id="pd_item_qty"></div>
         </div>
         <button class="btn" onclick="addDraftPendingItem()">➕ أضف الصنف للفاتورة</button>
@@ -6226,9 +6222,6 @@ function onPdSubChange(subId){
 function onPdItemChange(catId){
   const colorSel = document.getElementById("pd_item_color");
   if(colorSel) colorSel.innerHTML = saleColorSelectOptions(catId);
-  // السعر يطلع وحده من سعر الصنف، وتقدر تغيّره قبل ما تزيد البند
-  const priceEl = document.getElementById("pd_item_price");
-  if(priceEl){ const cat = state.categories.find(c=>c.id===catId); priceEl.value = catDefaultPrice(cat); }
 }
 function onPdCityGroupChange(val){
   pdDraftCityGroup = val;
