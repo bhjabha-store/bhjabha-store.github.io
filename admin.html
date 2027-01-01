@@ -6085,27 +6085,64 @@ function monthCloseReminder(){
   if(needs(prev)) return {m:prev, last:false};
   return null;
 }
-/* تنبيه لما تنزل نسخة جديدة من المنظومة والصفحة المفتوحة قديمة (باش ما يتعاودش «سكّر Safari وافتح» بالكلام) */
-let _pageVersionTag = null, _updateBannerShown = false;
+/* تنبيه لما تنزل نسخة جديدة من المنظومة والصفحة المفتوحة قديمة (باش ما يتعاودش «سكّر Safari وافتح» بالكلام)
+   نقارنوا الكود نفسه، مش رؤوس الرد (ETag): كود الصفحة الشغالة مقابل كود الصفحة اللي في الموقع توا.
+   رؤوس GET وHEAD ونسخة الذاكرة مش دايماً متشابهة، وهذا كان يطلّع الشريط في كل دخول. */
+let _updateBannerShown = false, _runningCodeHash = null, _versionCheckBusy = false;
+function _codeHashOf(doc){
+  const st = doc.querySelector("head style"), sc = doc.querySelector("script:not([src])");
+  const txt = (st ? st.textContent : "") + "\u0000" + (sc ? sc.textContent : "");
+  if(!sc) return null;
+  let h1 = 0x811c9dc5, h2 = 0x01000193 ^ txt.length;
+  for(let i=0;i<txt.length;i++){ const c = txt.charCodeAt(i); h1 = Math.imul(h1 ^ c, 16777619); h2 = Math.imul(h2 ^ c, 2246822507) ^ (h2 >>> 13); }
+  return (h1>>>0).toString(16) + "-" + (h2>>>0).toString(16) + "-" + txt.length;
+}
+function _normTag(r){
+  const t = r && r.ok ? (r.headers.get("etag") || r.headers.get("last-modified")) : null;
+  return t ? t.replace(/^W\//, "").replace(/-?gzip"?$/, '"') : null;
+}
 async function checkForNewVersion(){
-  if(_updateBannerShown || !/^https?:$/.test(location.protocol)) return;
+  if(_updateBannerShown || _versionCheckBusy || !/^https?:$/.test(location.protocol)) return;
+  _versionCheckBusy = true;
   try{
-    const tagOf = r => r && r.ok ? (r.headers.get("etag") || r.headers.get("last-modified")) : null;
-    if(!_pageVersionTag){
-      // نسخة الصفحة المفتوحة: نفس الرابط من ذاكرة المتصفح (بدون تحميل جديد). لو الصفحة جات من الذاكرة وهي قديمة، تبان هنا.
-      try{ const c = await fetch(location.pathname + location.search, {cache:"force-cache"}); _pageVersionTag = tagOf(c); try{ c.body && c.body.cancel(); }catch(e){} }catch(e){}
+    if(!_runningCodeHash) _runningCodeHash = _codeHashOf(document);
+    if(!_runningCodeHash) return;
+    const url = location.pathname;
+    // خطوة خفيفة: HEAD بس. لو الرأس نفسه اللي قارنّاه قبل، نعرفوا كود الموقع بدون ما نحمّلوا الصفحة.
+    let tag = null;
+    try{ tag = _normTag(await fetch(url + "?vcheck=" + Date.now(), {method:"HEAD", cache:"no-store"})); }catch(e){}
+    let known = null;
+    try{ known = JSON.parse(localStorage.getItem("bh_site_version") || "null"); }catch(e){}
+    let serverHash = (tag && known && known.tag === tag) ? known.hash : null;
+    if(!serverHash){
+      const r = await fetch(url + "?vcheck=" + Date.now(), {cache:"no-store"});
+      if(!r.ok) return;
+      const html = await r.text();
+      serverHash = _codeHashOf(new DOMParser().parseFromString(html, "text/html"));
+      if(!serverHash) return;
+      try{ localStorage.setItem("bh_site_version", JSON.stringify({tag, hash: serverHash})); }catch(e){}
     }
-    const tag = tagOf(await fetch(location.pathname + "?vcheck=" + Date.now(), {method:"HEAD", cache:"no-store"}));
-    if(!tag) return;
-    if(!_pageVersionTag){ _pageVersionTag = tag; return; }
-    if(tag === _pageVersionTag) return;
+    if(serverHash === _runningCodeHash) return;
+    // بعد «حدّث توا» بشوية، الموقع ممكن يرجّع النسخة القديمة من سيرفر ثاني: ما نعاودوش الشريط على نفس النسخة.
+    try{
+      const last = JSON.parse(sessionStorage.getItem("bh_update_pressed") || "null");
+      if(last && last.hash === serverHash && Date.now() - last.at < 2*60*1000) return;
+    }catch(e){}
     _updateBannerShown = true;
     const b = document.createElement("div");
     b.id = "newVersionBanner";
     b.style.cssText = "position:fixed;left:12px;right:12px;bottom:12px;z-index:9999;background:#83385D;color:#fff;padding:12px 14px;border-radius:12px;box-shadow:0 6px 20px rgba(0,0,0,.25);display:flex;gap:10px;align-items:center;justify-content:space-between;font-weight:600;";
-    b.innerHTML = `<span>🔄 فيه نسخة جديدة من المنظومة</span><button class="btn" style="background:#fff;color:#83385D;" onclick="location.replace(location.pathname + '?r=' + Date.now() + location.hash)">حدّث توا</button>`;
+    b.innerHTML = `<span>🔄 فيه نسخة جديدة من المنظومة</span><button class="btn" style="background:#fff;color:#83385D;">حدّث توا</button>`;
+    b.querySelector("button").onclick = ()=>applyNewVersion(serverHash);
     document.body.appendChild(b);
   }catch(e){}
+  finally{ _versionCheckBusy = false; }
+}
+async function applyNewVersion(serverHash){
+  try{ sessionStorage.setItem("bh_update_pressed", JSON.stringify({hash: serverHash, at: Date.now()})); }catch(e){}
+  // نحدّثوا نسخة الرابط العادي في ذاكرة المتصفح، باش الفتحة الجاية من الأيقونة أو المفضلة تجي جديدة هي زادة.
+  try{ await Promise.race([fetch(location.pathname, {cache:"reload"}), new Promise(r=>setTimeout(r, 4000))]); }catch(e){}
+  location.replace(location.pathname + "?r=" + Date.now() + location.hash);
 }
 setTimeout(checkForNewVersion, 3000);
 setInterval(checkForNewVersion, 5*60*1000);
