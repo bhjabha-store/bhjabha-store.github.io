@@ -4359,7 +4359,7 @@ function fieldsProposals(){
 async function applyFieldsProposals(){
   const list = fieldsProposals();
   if(!list.length) return;
-  if(!(await showCustomConfirm(`نعبّي المقاس والطبعة لـ ${list.length} صنف زي ما في الجدول؟\n\nالمخزون والألوان والباركود والفواتير ما يتغيروش، بس الاسم يولي كامل في كل مكان.`))) return;
+  if(!(await showCustomConfirm(`نعبّي المقاس والطبعة لـ ${list.length} صنف زي ما في الجدول؟ المخزون والألوان والباركود والفواتير ما يتغيروش، بس الاسم يولي كامل في كل مكان.`))) return;
   list.forEach(({cat,p})=>{ cat.size = p.size; cat.print = p.print; cat.extra = p.extra; cat.fieldsSet = true; });
   logActivity(`تعبئة المقاس والطبعة لـ ${list.length} صنف من الأسماء القديمة`);
   saveState(); render();
