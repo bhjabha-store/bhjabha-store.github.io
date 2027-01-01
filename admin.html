@@ -45,6 +45,7 @@ button, input, select, .nav-item, .cat-item, .tab{transition:background .15s eas
 .brand-sub{font-size:11px;color:#B8AF9E;}
 .nav-section{margin-top:14px;}
 .nav-label{font-size:11px;color:#9C9282;padding:4px 10px;letter-spacing:.5px;}
+.nav-group-title{margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,.08);font-weight:700;color:#C9A96E;font-size:11.5px;}
 .nav-item{display:flex;align-items:center;gap:9px;padding:9px 10px;border-radius:8px;cursor:pointer;font-size:13.5px;color:#E7E1D5;margin:2px 0;transition:background .15s;}
 .nav-item:hover{background:rgba(255,255,255,.07);}
 .nav-item.active{background:var(--wine);color:#fff;font-weight:600;}
@@ -3205,29 +3206,43 @@ function renderUsdPage(){
 /* ==================== نهاية خزينة الدولار ==================== */
 
 /* ==================== NAV ==================== */
-const NAV = [
-  {id:"dashboard", label:"الرئيسية", icon:"◆"},
-  {id:"periods", label:"📊 لوحة المؤشرات (يومي/أسبوعي/شهري)", icon:"📊"},
-  {id:"reps", label:"👥 المندوبين", icon:"👥"},
-  {id:"purchases", label:"المشتريات", icon:"🛒"},
-  {id:"sales", label:"المبيعات", icon:"💳"},
-  {id:"pending", label:"فواتير مبدئية", icon:"🕓"},
-  {id:"storeOrders", label:"↳ فواتير مبدئية من المتجر", icon:"🛍"},
-  {id:"inDelivery", label:"🚚 قيد التوصيل", icon:"🚚"},
-  {id:"delivered", label:"📦 الطلبيات المسلَّمة", icon:"📦"},
-  {id:"products", label:"الأصناف والمخزون", icon:"▤"},
-  {id:"manage", label:"إدارة الأصناف والتصنيفات", icon:"⚙"},
-  {id:"monthlyProfits", label:"الأرباح الشهرية", icon:"📈"},
-  {id:"accounts", label:"الحسابات (كاش / بطاقة / حوالات)", icon:"⇄"},
-  {id:"usd", label:"💵 خزينة الدولار", icon:"$"},
-  {id:"delivery", label:"التوصيل", icon:"➤"},
-  {id:"expenses", label:"مصروفات المشروع", icon:"✎"},
-  {id:"cashWithdrawn", label:"المبلغ المسحوب", icon:"⊙"},
-  {id:"inventory", label:"الجرد (مطابقة المخزون)", icon:"☰"},
-  {id:"onlineStore", label:"🛍 المتجر الإلكتروني", icon:"🛍"},
-  {id:"backups", label:"🗄 النسخ الاحتياطي", icon:"🗄"},
-  {id:"customers", label:"👥 الزبائن", icon:"👥"},
+// القائمة الجانبية في مجموعات: الرئيسية ولوحة المؤشرات فوق، بعدها الفلوس، الطلبيات، المخزون، الناس، والإعدادات تحت
+const NAV_GROUPS = [
+  {title:"", items:[
+    {id:"dashboard", label:"الرئيسية", icon:"◆"},
+    {id:"periods", label:"لوحة المؤشرات (يومي/أسبوعي/شهري)", icon:"📊"},
+  ]},
+  {title:"الفلوس", items:[
+    {id:"monthlyProfits", label:"الأرباح الشهرية", icon:"📈"},
+    {id:"accounts", label:"الحسابات (كاش / بطاقة / حوالات)", icon:"⇄"},
+    {id:"usd", label:"خزينة الدولار", icon:"💵"},
+    {id:"delivery", label:"التوصيل", icon:"➤"},
+    {id:"expenses", label:"مصروفات المشروع", icon:"✎"},
+    {id:"cashWithdrawn", label:"المبلغ المسحوب", icon:"⊙"},
+  ]},
+  {title:"الطلبيات", items:[
+    {id:"pending", label:"فواتير مبدئية", icon:"🕓"},
+    {id:"storeOrders", label:"↳ فواتير مبدئية من المتجر", icon:"🛍"},
+    {id:"inDelivery", label:"قيد التوصيل", icon:"🚚"},
+    {id:"delivered", label:"الطلبيات المسلَّمة", icon:"📦"},
+    {id:"sales", label:"المبيعات", icon:"💳"},
+  ]},
+  {title:"المخزون", items:[
+    {id:"purchases", label:"المشتريات", icon:"🛒"},
+    {id:"products", label:"الأصناف والمخزون", icon:"▤"},
+    {id:"manage", label:"إدارة الأصناف والتصنيفات", icon:"⚙"},
+    {id:"inventory", label:"الجرد (مطابقة المخزون)", icon:"☰"},
+  ]},
+  {title:"الزبائن والمندوبين", items:[
+    {id:"customers", label:"الزبائن", icon:"👥"},
+    {id:"reps", label:"المندوبين", icon:"🛵"},
+  ]},
+  {title:"الإعدادات", items:[
+    {id:"onlineStore", label:"المتجر الإلكتروني", icon:"🛍"},
+    {id:"backups", label:"النسخ الاحتياطي", icon:"🗄"},
+  ]},
 ];
+const NAV = NAV_GROUPS.flatMap(g=>g.items);
 // تحديثات المندوبين اللي ما تشافتش: كل تسليم أو تسوية أو «ما ردش الزبون» أو إلغاء يعلّم الفاتورة «جديد»
 // (محفوظة في البيانات باش تبان في كل الأجهزة)، وتنمسح كي تفتح صفحتها
 let courierSeenThisVisit = new Set();
@@ -3283,14 +3298,20 @@ function renderSidebar(){
         </div>
       </div>`;
   });
-  const visibleNav = isViewer ? NAV.filter(n=> n.id!=="manage" && n.id!=="inventory" && n.id!=="accounts" && n.id!=="backups" && n.id!=="reps") : NAV;
+  const hiddenForViewer = ["manage","inventory","accounts","backups","reps"];
+  const navItemHtml = n=>`<div class="nav-item ${currentView===n.id?'active':''}" onclick="goTo('${n.id}')"><span class="nav-icon">${n.icon}</span><span>${n.label}</span>${navBadge(n.id)}</div>`;
+  const navHtml = NAV_GROUPS.map(g=>{
+    const items = isViewer ? g.items.filter(n=>!hiddenForViewer.includes(n.id)) : g.items;
+    if(!items.length) return "";
+    return (g.title ? `<div class="nav-label nav-group-title">${g.title}</div>` : "") + items.map(navItemHtml).join("");
+  }).join("");
   document.getElementById("sidebar").innerHTML = `
     <div class="brand">
       <img class="brand-logo-img" src="invoice-logo.png" alt="شعار متجر بحجابها" width="40" height="40">
       <div><div class="brand-title">منظومة بحجابها</div><div class="brand-sub">إدارة موحّدة للأصناف والحسابات</div></div>
     </div>
     <div class="nav-section">
-      ${visibleNav.map(n=>`<div class="nav-item ${currentView===n.id?'active':''}" onclick="goTo('${n.id}')"><span class="nav-icon">${n.icon}</span><span>${n.label}</span>${navBadge(n.id)}</div>`).join("")}
+      ${navHtml}
       <div class="nav-item" onclick="logoutAll()" style="margin-top:6px;"><span class="nav-icon">🚪</span><span>تسجيل الخروج</span></div>
     </div>
     ${isViewer ? "" : `<div class="nav-label" style="margin-top:16px;">الأصناف حسب المنتج والتصنيف</div>
