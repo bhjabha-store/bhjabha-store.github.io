@@ -19,6 +19,17 @@ const niceMax = v => { if(v<=0) return 1; const p = 10**Math.floor(Math.log10(v)
 function yearCanvas(r, page, pages, subtitle){
   const W = 1080, P = 48, inner = W - 2*P; const out = []; const S = { y: 0 };
   const t = (x, yy, s, o={}) => out.push(`<text x="${x}" y="${yy}" font-size="${o.size||30}" font-weight="${o.w||500}" fill="${o.fill||C.text}" text-anchor="${o.anchor||"end"}" direction="${o.dir||"rtl"}"${o.op?` opacity="${o.op}"`:""}>${esc(s)}</text>`);
+  // نص طويل (زي الاسم الكامل للصنف): لو ما يدخلش في maxW ينقسم في سطرين أصغر شوية، بدل ما يدخل على الأرقام
+  const fitW = (s, size) => String(s||"").length * size * 0.52;
+  const tWrap = (x, yy, s, o={}, maxW=0) => {
+    s = String(s||""); const size = o.size||30;
+    if(!maxW || fitW(s, size) <= maxW || s.indexOf(" ")<0){ t(x, yy, s, o); return; }
+    const words = s.split(" "); let best = 1, bestD = Infinity;
+    for(let i=1;i<words.length;i++){ const d = Math.abs(words.slice(0,i).join(" ").length - words.slice(i).join(" ").length); if(d < bestD){ bestD = d; best = i; } }
+    const l1 = words.slice(0,best).join(" "), l2 = words.slice(best).join(" ");
+    let z = Math.round(size*0.86); while(z > 14 && Math.max(fitW(l1,z), fitW(l2,z)) > maxW) z -= 1;
+    t(x, yy - 4 - z*0.55, l1, Object.assign({}, o, {size:z})); t(x, yy - 4 + z*0.55, l2, Object.assign({}, o, {size:z}));
+  };
   out.push(`<defs><linearGradient id="hg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${C.dark}"/><stop offset="1" stop-color="${C.main}"/></linearGradient></defs>`);
   out.push(`<rect x="0" y="0" width="${W}" height="190" fill="url(#hg)"/>`);
   t(W-P, 82, `تقرير سنة ${r.year}`, {size:50, w:800, fill:C.white});
@@ -44,7 +55,8 @@ function yearCanvas(r, page, pages, subtitle){
       const ry = S.y + hh + ch + i*rh, total = row._total;
       if(total) out.push(`<rect x="${P}" y="${ry}" width="${inner}" height="${rh}" fill="${C.light}"/>`);
       else if(i%2===1) out.push(`<rect x="${P}" y="${ry}" width="${inner}" height="${rh}" fill="${C.bg}"/>`);
-      cols.forEach((c, j) => t(c.x, ry+rh/2+10, c.fmt(row), {size: o.size||26, w: total ? 800 : (j===0 ? 600 : 700), fill: c.fill ? c.fill(row) : (j===0 ? C.text : C.dark), anchor: c.anchor||"middle", dir: j===0 ? "rtl" : "ltr"}));
+      const nameW = cols.length > 1 ? Math.max(120, cols[0].x - cols[1].x - 70) : 0;
+      cols.forEach((c, j) => (j===0 ? tWrap : t)(c.x, ry+rh/2+10, c.fmt(row), {size: o.size||26, w: total ? 800 : (j===0 ? 600 : 700), fill: c.fill ? c.fill(row) : (j===0 ? C.text : C.dark), anchor: c.anchor||"middle", dir: j===0 ? "rtl" : "ltr"}, j===0 ? nameW : 0));
     });
     out.push(`</g><rect x="${P}" y="${S.y}" width="${inner}" height="${h}" rx="22" fill="none" stroke="${C.line}" stroke-width="2"/>`);
     S.y += h + 30;
@@ -91,7 +103,7 @@ function yearCanvas(r, page, pages, subtitle){
     const labelW = o.labelW || 320, bx1 = W-P-32-labelW-16, bx0 = P + (o.subW || 200);
     items.forEach((c, i) => {
       const ry = S.y + 100 + i*rh;
-      t(W-P-32, ry+36, c.label, {size:25, w:600});
+      tWrap(W-P-32, ry+36, c.label, {size:25, w:600}, labelW);
       const bl = Math.max(4, (bx1-bx0)*Math.abs(c.value)/mx);
       out.push(`<rect x="${bx1-bl}" y="${ry+10}" width="${bl}" height="34" rx="8" fill="${o.color||(i===0?C.dark:C.main)}" opacity="${Math.max(0.45, 1 - i*0.07)}"/>`);
       t(bx1-bl-12, ry+37, num(c.value,0), {size:23, w:700, fill:o.vfill||C.dark, dir:"ltr"});

@@ -194,7 +194,16 @@ function monthSvg(r){
     const labelW = 330, bx1 = W-P-32-labelW-16, bx0 = P+130;
     cats.forEach((c, i) => {
       const ry = y + 100 + i*rh;
-      t(W-P-32, ry+36, catLabel(c.name), {size:26, w:600});
+      // الاسم الكامل للصنف طويل: لو ما يدخلش نقسموه في سطرين بدل ما يدخل على الشريط
+      const nm = catLabel(c.name), fw = (s: string, z: number) => s.length*z*0.52;
+      if(fw(nm, 26) <= labelW || nm.indexOf(" ") < 0){ t(W-P-32, ry+36, nm, {size:26, w:600}); }
+      else {
+        const ws = nm.split(" "); let bi = 1, bd = Infinity;
+        for(let k=1;k<ws.length;k++){ const d = Math.abs(ws.slice(0,k).join(" ").length - ws.slice(k).join(" ").length); if(d < bd){ bd = d; bi = k; } }
+        const l1 = ws.slice(0,bi).join(" "), l2 = ws.slice(bi).join(" ");
+        let z = 22; while(z > 14 && Math.max(fw(l1,z), fw(l2,z)) > labelW) z -= 1;
+        t(W-P-32, ry+32-z*0.55, l1, {size:z, w:600}); t(W-P-32, ry+32+z*0.55, l2, {size:z, w:600});
+      }
       const bl = (bx1-bx0)*c.profit/mx;
       out.push(`<rect x="${bx1-bl}" y="${ry+10}" width="${bl}" height="36" rx="8" fill="${i===0?C.dark:C.main}" opacity="${1 - i*0.08}"/>`);
       t(bx1-bl-12, ry+38, num(c.profit,0), {size:24, w:700, fill:C.dark, dir:"ltr"});
