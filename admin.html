@@ -486,7 +486,9 @@ function catSubName(cat){ const s = catSub(cat); return s ? s.name : ""; }
 /* ===== اسم الصنف الكامل: المنتج + التصنيف + (الاسم الإضافي) + المقاس + الطبعة =====
    المقاس والطبعة خانتين في الصنف (cat.size / cat.print / cat.extra)، ومن غيرهم ناخذو الاسم القديم ونكتبو المقاس بالكلام.
    نفس الاسم يطلع في كل مكان: التقارير والفواتير والمتجر والبوابة والإكسل والباركود. */
-const SIZE_OPTIONS = [["1.10","متر وعشرة"],["1.30","متر وثلاثين"],["1.50","متر وخمسين"]];
+// المقاس في اسم الصنف بالأرقام (بهاء، 1 يناير): «1.10 متر». الكلام «متر وعشرة» للبحث، وللصور والتقارير المرسومة
+const SIZE_OPTIONS = [["1.10","1.10 متر"],["1.30","1.30 متر"],["1.50","1.50 متر"]];
+const SIZE_SPOKEN = {"1.10":"متر وعشرة","1.30":"متر وثلاثين","1.50":"متر وخمسين"};
 const DEFAULT_PRINT_TYPES = ["توقيعة","طبعة جلد","توقيع معدن","طبعة جلد مناسبات","بدون لوقو"];
 function normSizeKey(s){
   s = String(s==null?"":s).trim();
@@ -501,7 +503,7 @@ function sizeWords(s){
 }
 function printTypesList(){ return (Array.isArray(state.printTypes) && state.printTypes.length) ? state.printTypes : DEFAULT_PRINT_TYPES; }
 function catHasFields(cat){ return !!(cat && cat.fieldsSet); }
-// الاسم القديم بشكل أنظف: «حجم 1.10متر» تولي «متر وعشرة»
+// الاسم القديم بشكل أنظف: «حجم 1.10متر» تولي «1.10 متر»
 function prettyItemName(n){
   return String(n||"")
     .replace(/(?:حجم\s*)?(1\.\d{1,2})\s*متر/g, (m,x)=>sizeWords(x))
@@ -548,9 +550,11 @@ function catLabelById(catId, fallback){
   const cat = catId ? state.categories.find(c=>c.id===catId) : null;
   return cat ? catFullLabel(cat) : prettyItemName(fallback||"");
 }
-// نص البحث: الاسم الكامل + الاسم القديم + المقاس بالأرقام، باش «متر وعشرة» و«1.10» يلقوا نفس الصنف
+// نص البحث: الاسم الكامل + الاسم القديم + المقاس بالكلام، باش «1.10» و«متر وعشرة» يلقوا نفس الصنف
 function catSearchText(cat){
-  return [catFullLabel(cat), cat.name, cat.size ? normSizeKey(cat.size) : "", cat.print||""].join(" ");
+  const legacy = String(cat.name||"").match(/(1\.\d{1,2})\s*متر/);
+  const k = normSizeKey(cat.size || (legacy ? legacy[1] : ""));
+  return [catFullLabel(cat), cat.name, k, SIZE_SPOKEN[k]||"", cat.print||""].join(" ");
 }
 
 /* اسم الصنف الكامل في الفواتير (من الصنف الحالي، وإلا الاسم المحفوظ) */
@@ -6557,7 +6561,7 @@ function yearReportData(Y){
   const add = (k, v)=>{ statuses[k].n++; statuses[k].v += Number(v)||0; };
   let pieces = 0, piecesTotal = 0; const cour = {}, cities = {tripoli:0, other:0}, cust = {}, colors = {}, sizes = {};
   const sizeOf = (catId, catName)=>{ const cat = state.categories.find(c=>c.id===catId);
-    if(cat && catHasFields(cat)) return cat.size ? sizeWords(cat.size) : "أصناف ثانية";
+    if(cat && catHasFields(cat)) return cat.size ? (SIZE_SPOKEN[normSizeKey(cat.size)] || sizeWords(cat.size)) : "أصناف ثانية";
     const n = String((cat && cat.name) || catName || "");
     const mm = n.match(/(1\.10|1\.1|1\.30|1\.3|1\.50|1\.5)\s*متر/); if(!mm) return "أصناف ثانية";
     return {"1.10":"متر وعشرة","1.1":"متر وعشرة","1.30":"متر وثلاثين","1.3":"متر وثلاثين","1.50":"متر وخمسين","1.5":"متر وخمسين"}[mm[1]]; };
