@@ -156,6 +156,15 @@ pre{max-width:100%;overflow-x:auto;white-space:pre-wrap;word-break:break-word;}
 .btn.gold:hover{background:#8E652F;box-shadow:0 2px 8px rgba(169,121,59,.25);}
 .btn.ghost{background:transparent;color:var(--muted);border:1px solid var(--border);padding:6px 10px;font-size:12px;font-weight:600;}
 .btn.ghost:hover{color:var(--danger);border-color:var(--danger);box-shadow:none;}
+/* أزرار تثبيت الشهر: أخضر للتثبيت، أحمر لفك التثبيت */
+.btn.pin-on{background:var(--green);color:#fff;border:1px solid var(--green);padding:7px 12px;font-size:12.5px;font-weight:700;}
+.btn.pin-off{background:var(--danger-soft);color:var(--danger);border:1px solid var(--danger);padding:6px 10px;font-size:12px;font-weight:700;}
+.btn.pin-on:hover{filter:brightness(1.08);} .btn.pin-off:hover{background:var(--danger);color:#fff;}
+/* الأرباح الشهرية: الشهر المثبّت «مطفي» (باهت ورمادي)، والشهر الحي بألوانه */
+tr.month-locked > td{background:#F3F1F2;}
+tr.month-locked > td:not(:first-child){filter:grayscale(1);opacity:.5;}
+tr.month-locked .month-name{color:var(--muted);font-weight:600;}
+tr.month-live .month-name{font-weight:800;}
 table{width:100%;border-collapse:collapse;font-size:12.5px;}
 thead th{text-align:right;color:var(--muted);font-weight:700;font-size:11.5px;padding:9px 8px;border-bottom:2px solid var(--border);white-space:nowrap;}
 tbody td{padding:9px 8px;border-bottom:1px solid var(--border);color:var(--text);white-space:nowrap;}
@@ -6076,6 +6085,31 @@ function monthCloseReminder(){
   if(needs(prev)) return {m:prev, last:false};
   return null;
 }
+/* تنبيه لما تنزل نسخة جديدة من المنظومة والصفحة المفتوحة قديمة (باش ما يتعاودش «سكّر Safari وافتح» بالكلام) */
+let _pageVersionTag = null, _updateBannerShown = false;
+async function checkForNewVersion(){
+  if(_updateBannerShown || !/^https?:$/.test(location.protocol)) return;
+  try{
+    const tagOf = r => r && r.ok ? (r.headers.get("etag") || r.headers.get("last-modified")) : null;
+    if(!_pageVersionTag){
+      // نسخة الصفحة المفتوحة: نفس الرابط من ذاكرة المتصفح (بدون تحميل جديد). لو الصفحة جات من الذاكرة وهي قديمة، تبان هنا.
+      try{ const c = await fetch(location.pathname + location.search, {cache:"force-cache"}); _pageVersionTag = tagOf(c); try{ c.body && c.body.cancel(); }catch(e){} }catch(e){}
+    }
+    const tag = tagOf(await fetch(location.pathname + "?vcheck=" + Date.now(), {method:"HEAD", cache:"no-store"}));
+    if(!tag) return;
+    if(!_pageVersionTag){ _pageVersionTag = tag; return; }
+    if(tag === _pageVersionTag) return;
+    _updateBannerShown = true;
+    const b = document.createElement("div");
+    b.id = "newVersionBanner";
+    b.style.cssText = "position:fixed;left:12px;right:12px;bottom:12px;z-index:9999;background:#83385D;color:#fff;padding:12px 14px;border-radius:12px;box-shadow:0 6px 20px rgba(0,0,0,.25);display:flex;gap:10px;align-items:center;justify-content:space-between;font-weight:600;";
+    b.innerHTML = `<span>🔄 فيه نسخة جديدة من المنظومة</span><button class="btn" style="background:#fff;color:#83385D;" onclick="location.replace(location.pathname + '?r=' + Date.now() + location.hash)">حدّث توا</button>`;
+    document.body.appendChild(b);
+  }catch(e){}
+}
+setTimeout(checkForNewVersion, 3000);
+setInterval(checkForNewVersion, 5*60*1000);
+document.addEventListener("visibilitychange", ()=>{ if(document.visibilityState==="visible") checkForNewVersion(); });
 let _monthCloseShown = "";
 function monthCloseBannerHtml(){
   const r = monthCloseReminder();
@@ -6120,9 +6154,15 @@ function monthlyProfitsData(){
   return map;
 }
 async function closeMonthProfit(m){
+  if(currentRole==="viewer"){ alert("وضع المشاهدة فقط لا يسمح بتثبيت الشهر."); return; }
   if(!(await showCustomConfirm(`تثبيت أرقام شهر ${monthLabel(m)}؟\nستبقى الأرباح كما هي الآن مهما تغيّر متوسط سعر الشراء لاحقاً (يمكن فك التثبيت).`))) return;
   const live = monthlyProfitsLive()[m]; if(!live) return;
   if(!state.closedMonths) state.closedMonths = {};
+  // صورة تقرير الشهر ما تتعاودش قبل 10 دقايق من آخر تثبيت لنفس الشهر (supabase/report-images.sql)
+  if(!state.monthPinAt) state.monthPinAt = {};
+  const lastPin = state.monthPinAt[m] ? Date.parse(state.monthPinAt[m]) : 0;
+  const tooSoon = lastPin && (Date.now() - lastPin) < 10*60*1000;
+  state.monthPinAt[m] = new Date().toISOString();
   state.closedMonths[m] = {closedAt:new Date().toISOString(), data: JSON.parse(JSON.stringify(live))};
   // أرقام صورة تقرير الشهر: تنحفظ مع التثبيت، وقاعدة البيانات تبعتها لتيليجرام أول ما تشوف شهر جديد متثبّت (supabase/report-images.sql)
   try{ state.closedMonths[m].report = monthReportData(m); }catch(e){ console.error("month report data failed", e); }
@@ -6131,7 +6171,8 @@ async function closeMonthProfit(m){
   if(m.slice(5,7)==="12"){ try{ yearReq = requestYearReport(Number(m.slice(0,4))); }catch(e){ console.error("year report data failed", e); } }
   logActivity(`تثبيت أرباح شهر ${monthLabel(m)}`);
   await saveState(); render();
-  if(yearReq) sendYearPdfFromHere(yearReq);
+  if(tooSoon) showToast(`تثبّت. صورة تقرير الشهر ما تتعاودش قبل 10 دقايق من آخر تثبيت، فما حتجيش المرة هذي.`);
+  if(yearReq) setTimeout(()=>sendYearPdfFromHere(yearReq), tooSoon ? 4800 : 0);
 }
 /* أرقام صورة تقرير الشهر: البطاقات، ربح كل يوم، الأصناف، مقارنة بالشهر اللي فات، آخر 6 شهور، وخزينة الدولار */
 function monthReportData(m){
@@ -6229,7 +6270,8 @@ async function sendYearPdfFromHere(req){
       if(!res.ok) throw new Error(`HTTP ${res.status} ${txt}`);
       await new Promise(r=>setTimeout(r, 3000));
     }
-    throw new Error("no pending request");
+    showToast(`ما لقيناش طلب جديد لتقرير سنة ${req.year}. لو طلبته قبل أقل من دقيقتين، استنى دقيقتين وعاود.`);
+    return;
   }catch(e){
     console.error("year pdf failed", e);
     showToast(`⚠ ما قدرناش نبعتوا تقرير سنة ${req.year} PDF. يجيك ملخص نص في القروب بعد شوية.`);
@@ -6333,7 +6375,12 @@ function yearReportData(Y){
   const stock = {value:r2(stockVal), qty:r2(stockQty), byCategory:stockCats,
     stale:{days:60, count:staleList.length, qty:r2(staleList.reduce((a,x)=>a+x.qty,0)), value:r2(staleList.reduce((a,x)=>a+x.value,0)), top:staleList.slice(0,10)}};
   let usd = null;
-  if(usdAny && L){ Object.keys(u).forEach(k=>{ u[k] = r2(u[k]); }); usd = Object.assign(u, {endBalance:r2(L.total), avgRate: Math.round((L.avg||0)*1000)/1000}); }
+  if(usdAny && L){
+    Object.keys(u).forEach(k=>{ u[k] = r2(u[k]); });
+    // الرصيد آخر السنة (مش اليوم): لو ثبّت ديسمبر في يناير، حركات يناير ما تدخلش
+    let E = L; try{ E = usdLedger(state.usd.moves.filter(x=>(x.date||"")<=`${ys}-12-31`)); }catch(e){}
+    usd = Object.assign(u, {endBalance:r2(E.total), avgRate: Math.round((E.avg||0)*1000)/1000});
+  }
   const cw = cashWithdrawnRemaining();
   return {
     year: Y, generatedAt: new Date().toISOString(), months, totals, prev, byCategory, expenseTypes, statuses,
@@ -6347,6 +6394,7 @@ function yearReportData(Y){
   };
 }
 async function reopenMonthProfit(m){
+  if(currentRole==="viewer"){ alert("وضع المشاهدة فقط لا يسمح بفك التثبيت."); return; }
   if(!(await showCustomConfirm(`فك تثبيت شهر ${monthLabel(m)}؟ سيعود لحسابه الحي.`))) return;
   if(state.closedMonths) delete state.closedMonths[m];
   logActivity(`فك تثبيت شهر ${monthLabel(m)}`);
@@ -6413,14 +6461,15 @@ function monthLockCellHtml(m,row){
   if(row._locked){
     const diff = Math.round((row._liveProfit - row.profit)*100)/100;
     return `<div style="font-size:11.5px;color:var(--muted);">🔒 مثبّت — هذا الرقم المعتمد${Math.abs(diff)>=0.01?` (لو انحسب توا يطلع ${fmtNum(row._liveProfit)} بسبب تغيّر متوسط سعر الشراء، للمعلومة بس)`:""}</div>
-      <button class="btn ghost" onclick="reopenMonthProfit('${m}')">🔓 فك التثبيت</button>`;
+      ${currentRole==="viewer" ? "" : `<button class="btn pin-off" onclick="reopenMonthProfit('${m}')">🔓 فك التثبيت</button>`}`;
   }
   const cur = todayStr().slice(0,7);
   // آخر يوم في الشهر من الساعة 10 بالليل (بتوقيت طرابلس) يقدر يثبّت الشهر الجاري، زي ما يقول التذكير
   const tp = tripoliNowParts(), p2 = n=>String(n).padStart(2,"0");
   const lastNight = m===`${tp.y}-${p2(tp.m)}` && tp.d===new Date(Date.UTC(tp.y, tp.m, 0)).getUTCDate() && tp.h>=22;
   if(m>cur || (m===cur && !lastNight)) return `<div style="font-size:11.5px;color:var(--muted);">شهر جارٍ (حي)</div>`;
-  return `<div><button class="btn ghost" onclick="closeMonthProfit('${m}')">🔒 تثبيت الشهر</button></div>`;
+  if(currentRole==="viewer") return `<div style="font-size:11.5px;color:var(--muted);">ما تثبّتش</div>`;
+  return `<div><button class="btn pin-on" onclick="closeMonthProfit('${m}')">🔒 تثبيت الشهر</button></div>`;
 }
 function renderMonthlyProfits(){
   const map = monthlyProfitsData();
@@ -6440,8 +6489,8 @@ function renderMonthlyProfits(){
     const catList = Object.values(row.byCategory).sort((a,b)=>b.profit-a.profit)
       .map(c=>`<li>${esc(c.catName)}: ${fmtNum(c.qty)} قطعة — مبيعات ${fmtNum(c.sales)} — ربح ${fmtNum(c.profit)}</li>`).join("") || "<li>لا توجد أصناف</li>";
     return `
-    <tr>
-      <td>${monthLabel(m)}${monthLockCellHtml(m,row)}</td><td>${fmtNum(row.qty)}</td><td>${fmt(row.sales)}</td>
+    <tr class="${row._locked?'month-locked':'month-live'}">
+      <td><span class="month-name">${row._locked?'🔒 ':''}${monthLabel(m)}</span>${monthLockCellHtml(m,row)}</td><td>${fmtNum(row.qty)}</td><td>${fmt(row.sales)}</td>
       <td class="ledger-flow ${row.profit>=0?'pos':'neg'}">${fmt(row.profit)}</td>
       <td>${fmt(row.delivery)}</td><td>${fmt(row.expenses)}${(row.cardFees||0)>0.0001?`<div style="font-size:10.5px;color:var(--muted);">منها عمولة بطاقة ${fmtNum(row.cardFees)}</div>`:""}</td>
       ${hasFx ? `<td class="ledger-flow ${fx>=0?'pos':'neg'}">${fmt(fx)}</td>` : ""}
