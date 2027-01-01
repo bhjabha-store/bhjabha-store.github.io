@@ -422,16 +422,19 @@ async function handleYearPdf(nonce: unknown, pdfB64: unknown): Promise<Response>
         catch (e) { errors.push(String(e?.message || e)); }
       }
       if (errors.length) throw new Error(errors.join(" | "));
-      await sql`update private.report_image_runs set status = 'sent', error = null, finished_at = now() where id = ${id}`;
-      // طلبات أقدم لنفس السنة ما وصلتش (مثلاً الصفحة تسكّرت): خلاص الـ PDF وصل، ما نبعتوش عليها ملخص نص
-      await sql`update private.report_image_runs set status = 'superseded', finished_at = now()
-                 where kind = 'year' and label = ${String(data.year ?? "")} and id <> ${id} and status in ('pending', 'sending', 'failed')`;
-      return new Response("sent", { status: 200, ...H });
     } catch (e) {
       const msg = String(e?.message || e).replace(/bot\d+:[A-Za-z0-9_-]+/g, "bot***").slice(0, 500);
       await sql`update private.report_image_runs set status = 'failed', error = ${msg} where id = ${id}`;
       return new Response("failed", { status: 500, ...H });
     }
+    // الـ PDF وصل: لو تسجيل الحالة فشل، ما نعلّموهش «فشل» (يتبعت عليه ملخص غلط)
+    try {
+      await sql`update private.report_image_runs set status = 'sent', error = null, finished_at = now() where id = ${id}`;
+      // طلبات أقدم لنفس السنة ما وصلتش (مثلاً الصفحة تسكّرت): خلاص الـ PDF وصل، ما نبعتوش عليها ملخص نص
+      await sql`update private.report_image_runs set status = 'superseded', finished_at = now()
+                 where kind = 'year' and label = ${String(data.year ?? "")} and id <> ${id} and status in ('pending', 'sending', 'failed')`;
+    } catch (_) { /* */ }
+    return new Response("sent", { status: 200, ...H });
   } finally {
     await sql.end({ timeout: 2 });
   }
