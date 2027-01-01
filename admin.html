@@ -483,16 +483,79 @@ function catFamily(cat){
 function catSub(cat){ return state.subs.find(s=>s.id===cat.subId); }
 function catFamilyName(cat){ const f = catFamily(cat); return f ? f.name : ""; }
 function catSubName(cat){ const s = catSub(cat); return s ? s.name : ""; }
+/* ===== اسم الصنف الكامل: المنتج + التصنيف + (الاسم الإضافي) + المقاس + الطبعة =====
+   المقاس والطبعة خانتين في الصنف (cat.size / cat.print / cat.extra)، ومن غيرهم ناخذو الاسم القديم ونكتبو المقاس بالكلام.
+   نفس الاسم يطلع في كل مكان: التقارير والفواتير والمتجر والبوابة والإكسل والباركود. */
+const SIZE_OPTIONS = [["1.10","متر وعشرة"],["1.30","متر وثلاثين"],["1.50","متر وخمسين"]];
+const DEFAULT_PRINT_TYPES = ["توقيعة","طبعة جلد","توقيع معدن","طبعة جلد مناسبات","بدون لوقو"];
+function normSizeKey(s){
+  s = String(s==null?"":s).trim();
+  if(/^1\.\d{1,2}$/.test(s)) return Number(s).toFixed(2);
+  return s;
+}
+function sizeWords(s){
+  const k = normSizeKey(s);
+  if(!k) return "";
+  const o = SIZE_OPTIONS.find(x=>x[0]===k);
+  return o ? o[1] : ("مقاس " + k);
+}
+function printTypesList(){ return (Array.isArray(state.printTypes) && state.printTypes.length) ? state.printTypes : DEFAULT_PRINT_TYPES; }
+function catHasFields(cat){ return !!(cat && cat.fieldsSet); }
+// الاسم القديم بشكل أنظف: «حجم 1.10متر» تولي «متر وعشرة»
+function prettyItemName(n){
+  return String(n||"")
+    .replace(/(?:حجم\s*)?(1\.\d{1,2})\s*متر/g, (m,x)=>sizeWords(x))
+    .replace(/حجم\s*/g, "")
+    .replace(/\s+/g, " ").trim();
+}
+// يلم الأجزاء من غير تكرار (لثمة قماش طبي لثمة ← لثمة قماش طبي) ومن غير «عام»
+function joinNameParts(parts){
+  const out = [];
+  parts.forEach(p=>{
+    p = String(p||"").replace(/\s+/g," ").trim();
+    if(!p || p==="عام") return;
+    const joined = " " + out.join(" ") + " ";
+    if(joined.includes(" " + p + " ")) return;
+    // لو الجزء يبدا بكلمة قبله (شاربة حجم متوسط… تحت «شاربة») نشيلوها
+    out.forEach(prev=>{ if(p.indexOf(prev + " ")===0) p = p.slice(prev.length).trim(); });
+    if(p) out.push(p);
+  });
+  return out;
+}
+// اسم الصنف داخل التصنيف (لما يكون المنتج والتصنيف مكتوبين فوقه)
+function catInnerName(cat){
+  if(!cat) return "";
+  if(catHasFields(cat)){
+    const s = joinNameParts([cat.extra||"", sizeWords(cat.size), cat.print||""]).join(" ");
+    return s || prettyItemName(cat.name);
+  }
+  return prettyItemName(cat.name);
+}
 function catFullLabel(cat){
-  const fam = catFamilyName(cat), sub = catSubName(cat);
-  const prefix = [fam, sub].filter(Boolean).join(" ↳ ");
-  return prefix ? `${prefix} — ${cat.name}` : cat.name;
+  if(!cat) return "";
+  const inner = catInnerName(cat);
+  let fam = catFamilyName(cat), sub = catSubName(cat);
+  const first = x => String(x||"").trim().split(/\s+/)[0];
+  // تحت «عام» اسم الصنف كامل لحاله (نقاب اراك، جورب الشرقية)، فما نكتبوش المنتج قبله
+  if(sub.trim()==="عام"){ fam = ""; sub = ""; }
+  // لو التصنيف والصنف نفس الكلمة (اكمام الحجاب ↳ اكمام حجاب) نكتبو الصنف بس
+  if(sub && first(sub)===first(inner)) sub = "";
+  const s = joinNameParts([fam, sub, inner]).join(" ");
+  return s || cat.name || "";
+}
+// الاسم من رقم الصنف (للتقارير والشهور المثبتة)، ولو الصنف انمسح ناخذو الاسم المحفوظ
+function catLabelById(catId, fallback){
+  const cat = catId ? state.categories.find(c=>c.id===catId) : null;
+  return cat ? catFullLabel(cat) : prettyItemName(fallback||"");
+}
+// نص البحث: الاسم الكامل + الاسم القديم + المقاس بالأرقام، باش «متر وعشرة» و«1.10» يلقوا نفس الصنف
+function catSearchText(cat){
+  return [catFullLabel(cat), cat.name, cat.size ? normSizeKey(cat.size) : "", cat.print||""].join(" ");
 }
 
-/* اسم الصنف الكامل في الفواتير: المنتج ↳ التصنيف — الصنف (من الصنف الحالي، وإلا الاسم المحفوظ) */
+/* اسم الصنف الكامل في الفواتير (من الصنف الحالي، وإلا الاسم المحفوظ) */
 function itemFullLabel(it){
-  const cat = it && it.catId ? state.categories.find(c=>c.id===it.catId) : null;
-  return cat ? catFullLabel(cat) : ((it && it.catName) || "");
+  return catLabelById(it && it.catId, it && it.catName);
 }
 function itemCatOf(it){ return it && it.catId ? state.categories.find(c=>c.id===it.catId) : null; }
 function itemFamilyOf(it){ const c = itemCatOf(it); return c ? catFamilyName(c) : ""; }
@@ -612,7 +675,7 @@ function colorSearchResults(term){
     Object.keys(cat.colors).forEach(color=>{
       if(color.includes(term)){
         const q = effectiveColorQty(cat, color);
-        results.push({catId:cat.id, catName:cat.name, family:catFamilyName(cat), sub:catSubName(cat), color, qty:q});
+        results.push({catId:cat.id, catName:catFullLabel(cat), family:catFamilyName(cat), sub:catSubName(cat), color, qty:q});
       }
     });
   });
@@ -1909,7 +1972,7 @@ function printBarcode(catId, color){
   if(!code){ alert("لا يوجد باركود لهذا العنصر"); return; }
   const win = window.open('', '_blank', 'width=420,height=320');
   if(!win){ alert('يرجى السماح بالنوافذ المنبثقة (Popups) لهذا الموقع للطباعة'); return; }
-  const label = cat.name + (color ? " — " + color : "");
+  const label = catFullLabel(cat) + (color ? " — " + color : "");
   win.document.write(`<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"><title>باركود ${esc(label)}</title>
   <style>
     body{font-family:Tahoma,Arial,sans-serif;text-align:center;padding:20px;}
@@ -2623,7 +2686,7 @@ function copyAvailableColors(catId){
   const cat = state.categories.find(c=>c.id===catId);
   if(!cat) return;
   const names = availableColorsList(cat);
-  const text = `ألوان ${cat.name}: ${names.join("، ")}`;
+  const text = `ألوان ${catFullLabel(cat)}: ${names.join("، ")}`;
   copyToClipboard(text);
 }
 function copySharedColors(catIdA, catIdB){
@@ -3292,7 +3355,7 @@ function renderSidebar(){
             return `
             <div class="nav-group-head" style="padding-right:6px;font-size:11.5px;" onclick="toggleSub('${sub.id}')"><span>↳ ${esc(sub.name)}</span><span>${subOpen?"−":"+"}</span></div>
             <div class="nav-sub ${subOpen?"open":""}" style="padding-right:12px;">
-              ${items.map(c=>`<div class="nav-subitem ${currentView==='products'&&currentCatId===c.id?'active':''}" onclick="openCategory('${c.id}')">${esc(c.name)}</div>`).join("") || '<div class="nav-subitem" style="opacity:.5;">لا توجد أصناف</div>'}
+              ${items.map(c=>`<div class="nav-subitem ${currentView==='products'&&currentCatId===c.id?'active':''}" onclick="openCategory('${c.id}')">${esc(catInnerName(c))}</div>`).join("") || '<div class="nav-subitem" style="opacity:.5;">لا توجد أصناف</div>'}
             </div>`;
           }).join("")}
         </div>
@@ -3652,7 +3715,7 @@ function renderDashboard(){
     kpiCard("فواتير مبدئية معلقة مع المندوبين — اضغط للعرض", state.pendingInvoices.filter(i=>i.status==='pending'||i.status==='shortage').length, "gold", {onclick:"goTo('pending')"}),
   ].join("");
   const barsHtml = all.map(({cat,t})=>`
-    <div class="bar-row"><div class="bar-name">${esc(cat.name)}</div>
+    <div class="bar-row"><div class="bar-name">${esc(catFullLabel(cat))}</div>
       <div class="bar-track"><div class="bar-fill" style="width:${Math.max(4,(t.profit/maxProfit*100))}%"></div></div>
       <div class="bar-val">${fmtNum(t.profit)}</div></div>`).join("");
   const activity = state.activityLog.slice(0,10).map(a=>`
@@ -3707,13 +3770,13 @@ function buildCatListHtml(){
     let famHtml = "";
     subs.forEach(sub=>{
       const items = state.categories.filter(c=>c.subId===sub.id)
-        .filter(c=> !term || c.name.includes(term) || fam.name.includes(term) || sub.name.includes(term))
+        .filter(c=> !term || catSearchText(c).includes(term))
         .filter(c=> catMatchesFilterMode(c, shortageFilterMode));
       if(!items.length) return;
       famHtml += `<div class="cat-group-title">${esc(fam.name)} ↳ ${esc(sub.name)}</div>
       ${items.map(c=>{ const t = catTotals(c);
         const short = catHasShortage(c);
-        return `<div class="cat-item ${c.id===currentCatId?'active':''}" onclick="openCategory('${c.id}')"><span>${short?'⚠ ':''}${esc(c.name)}</span><small>مخزون ${fmtNum(t.stock)}</small></div>`;
+        return `<div class="cat-item ${c.id===currentCatId?'active':''}" onclick="openCategory('${c.id}')"><span>${short?'⚠ ':''}${esc(catInnerName(c))}</span><small>مخزون ${fmtNum(t.stock)}</small></div>`;
       }).join("")}`;
     });
     return famHtml;
@@ -3783,11 +3846,11 @@ function renderProducts(){
     compareHtml = `
     <div class="section">
       <div class="section-title">🔗 مقارنة الألوان المتوفرة مع صنف آخر</div>
-      <div class="section-hint">اختر صنفاً آخر ليعرض الألوان المتوفرة والمشتركة بين "${esc(cat.name)}" وذلك الصنف</div>
+      <div class="section-hint">اختر صنفاً آخر ليعرض الألوان المتوفرة والمشتركة بين "${esc(catFullLabel(cat))}" وذلك الصنف</div>
       <div class="form-row">
         <div class="field"><label>قارن مع</label>
           <select id="compareCatSelect" class="viewer-safe" onchange="setCompareCat(this.value)">
-            ${otherColorCats.map(c=>`<option value="${c.id}" ${c.id===currentCompareId?'selected':''}>${esc(c.name)}</option>`).join("")}
+            ${otherColorCats.map(c=>`<option value="${c.id}" ${c.id===currentCompareId?'selected':''}>${esc(catFullLabel(c))}</option>`).join("")}
           </select>
         </div>
       </div>
@@ -3836,7 +3899,7 @@ function renderProducts(){
     </div>
     <div>
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:10px;">
-        <div class="page-title" style="font-size:17px;">${esc(cat.name)} <span style="font-size:11.5px;color:var(--muted);font-weight:400;">(${esc(catFamilyName(cat))} ↳ ${esc(catSubName(cat))})</span></div>
+        <div class="page-title" style="font-size:17px;">${esc(catFullLabel(cat))}</div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
           <span class="tag" style="font-family:monospace;">باركود الصنف: ${esc(cat.barcode||"-")}</span>
           <button class="btn ghost" onclick="printBarcode('${cat.id}','')">🖨 طباعة باركود الصنف</button>
@@ -3912,28 +3975,34 @@ async function deleteSub(id){
 }
 function addItem(subId){
   const el = document.getElementById("newItemName_"+subId);
-  const name = el.value.trim();
-  if(!name){ alert("أدخل اسم الصنف"); return; }
+  const extra = el.value.trim();
+  const size = readSizeField("newItemSize_"+subId);
+  const printEl = document.getElementById("newItemPrint_"+subId);
+  const print = printEl ? (printEl.value||"").trim() : "";
+  if(!extra && !size && !print){ alert("اختار المقاس ولا الطبعة، ولا اكتب اسم الصنف"); return; }
+  const name = joinNameParts([extra, sizeWords(size), print]).join(" ");
+  if(state.categories.some(c=>c.subId===subId && catInnerName(c)===name)){ alert(`الصنف "${name}" موجود في التصنيف هذا`); return; }
   const newId = "cat_"+Date.now()+Math.random().toString(36).slice(2,6);
   state.categories.push({
-    id:newId, subId, name,
+    id:newId, subId, name, size, print, extra, fieldsSet:true,
     base:{purchaseQty:0,purchaseAmount:0,avgPurchasePrice:0,saleQty:0,stock:0,avgSalePrice:0,profit:0},
     colors:null, onlineEnabled:false, onlinePrice:null, onlineImageUrl:"", onlineColorImages:{}
   });
   ensureBarcodeForItem(newId, "");
   el.value = "";
-  logActivity(`إضافة صنف جديد: ${name}`);
+  logActivity(`إضافة صنف جديد: ${catFullLabel(state.categories[state.categories.length-1])}`);
   saveState(); render();
 }
 async function renameItem(id){
   const cat = state.categories.find(c=>c.id===id);
+  if(catHasFields(cat)){ toggleFieldsEditor(id); return; }
   const name = await showCustomPrompt("الاسم الجديد للصنف:", cat.name);
   if(name && name.trim()){ cat.name = name.trim(); saveState(); render(); }
 }
 function moveItem(id, newSubId){
   const cat = state.categories.find(c=>c.id===id);
   cat.subId = newSubId;
-  logActivity(`نقل صنف "${cat.name}" إلى تصنيف آخر`);
+  logActivity(`نقل صنف "${catFullLabel(cat)}" إلى تصنيف آخر`);
   saveState(); render();
   autoRepublishIfNeeded(id);
 }
@@ -3970,7 +4039,7 @@ async function deleteItem(id){
     alert("لا يمكن حذف صنف له سجل مشتريات/مبيعات أو مخزون متبقٍ. صفّر مخزونه أولاً أو انقله بدل حذفه.");
     return;
   }
-  if(!(await showCustomConfirm(`حذف الصنف "${cat.name}" نهائياً؟`))) return;
+  if(!(await showCustomConfirm(`حذف الصنف "${catFullLabel(cat)}" نهائياً؟`))) return;
   state.categories = state.categories.filter(c=>c.id!==id);
   delete state.inventoryCheck[id];
   saveState(); render();
@@ -4199,6 +4268,121 @@ function moveItemSelectHtml(cat){
     state.families.map(fam=>`<optgroup label="${esc(fam.name)}">${state.subs.filter(s=>s.familyId===fam.id).map(s=>`<option value="${s.id}" ${cat.subId===s.id?'selected':''}>${esc(s.name)}</option>`).join("")}</optgroup>`).join("") +
     `</select>`;
 }
+/* ==================== المقاس والطبعة في إدارة الأصناف ==================== */
+let editingFieldsCatId = null;
+function sizeSelectHtml(id, selected){
+  const k = normSizeKey(selected);
+  const isStd = !k || SIZE_OPTIONS.some(o=>o[0]===k);
+  return `<select id="${id}" onchange="const c=document.getElementById('${id}_custom'); if(c) c.style.display = this.value==='__other'?'':'none';">
+    <option value="" ${!k?'selected':''}>بدون مقاس</option>
+    ${SIZE_OPTIONS.map(o=>`<option value="${o[0]}" ${k===o[0]?'selected':''}>${o[1]}</option>`).join("")}
+    <option value="__other" ${!isStd?'selected':''}>مقاس ثاني…</option>
+  </select>
+  <input type="text" id="${id}_custom" placeholder="مثلاً 54" value="${!isStd?esc(k):''}" style="${!isStd?'':'display:none;'}width:90px;margin-top:4px;">`;
+}
+function printSelectHtml(id, selected){
+  const list = printTypesList().slice();
+  if(selected && !list.includes(selected)) list.push(selected);
+  return `<select id="${id}"><option value="" ${!selected?'selected':''}>بدون طبعة</option>${list.map(p=>`<option value="${esc(p)}" ${selected===p?'selected':''}>${esc(p)}</option>`).join("")}</select>`;
+}
+function readSizeField(id){
+  const sel = document.getElementById(id); if(!sel) return "";
+  if(sel.value==="__other"){ const c = document.getElementById(id+"_custom"); return normSizeKey(c ? c.value : ""); }
+  return normSizeKey(sel.value);
+}
+function toggleFieldsEditor(catId){ editingFieldsCatId = editingFieldsCatId===catId ? null : catId; render(); }
+function fieldsEditorHtml(c){
+  return `<div class="draft-box" style="margin:6px 0 10px;">
+    <div class="section-hint">الاسم اللي يطلع في كل مكان: <b id="fe_preview">${esc(catFullLabel(c))}</b></div>
+    <div class="form-row">
+      <div class="field"><label>المقاس</label>${sizeSelectHtml("fe_size", c.fieldsSet ? c.size : (proposeItemFields(c)||{}).size)}</div>
+      <div class="field"><label>الطبعة</label>${printSelectHtml("fe_print", c.fieldsSet ? (c.print||"") : ((proposeItemFields(c)||{}).print||""))}</div>
+      <div class="field"><label>اسم إضافي (اختياري)</label><input type="text" id="fe_extra" value="${esc(c.fieldsSet ? (c.extra||"") : ((proposeItemFields(c)||{extra:c.name}).extra||""))}" placeholder="مثلاً: نقاب اراك"></div>
+      <div class="field"><label>سعر المتجر (الفاتورة تكتب سعرها بإيدك)</label><input type="number" step="0.01" id="fe_price" value="${c.onlinePrice!==null&&c.onlinePrice!==undefined?esc(c.onlinePrice):''}"></div>
+    </div>
+    <div style="display:flex;gap:6px;">
+      <button class="btn" onclick="saveItemFields('${c.id}')">💾 حفظ</button>
+      <button class="btn ghost" onclick="toggleFieldsEditor('${c.id}')">إلغاء</button>
+    </div>
+  </div>`;
+}
+async function saveItemFields(catId){
+  const cat = state.categories.find(c=>c.id===catId); if(!cat) return;
+  const size = readSizeField("fe_size");
+  const print = (document.getElementById("fe_print").value||"").trim();
+  const extra = (document.getElementById("fe_extra").value||"").trim();
+  const priceRaw = (document.getElementById("fe_price").value||"").trim();
+  if(!size && !print && !extra){ alert("اختار المقاس ولا الطبعة، ولا اكتب اسم للصنف"); return; }
+  const before = catFullLabel(cat);
+  cat.size = size; cat.print = print; cat.extra = extra; cat.fieldsSet = true;
+  if(priceRaw!==""){ const p = parseFloat(priceRaw); if(!(p>=0)){ alert("السعر لازم يكون رقم"); return; } cat.onlinePrice = p; }
+  editingFieldsCatId = null;
+  logActivity(`تعديل المقاس والطبعة: ${before} ← ${catFullLabel(cat)}`);
+  saveState(); render();
+  await autoRepublishIfNeeded(catId);
+  autoPublishCourierInvoices();
+}
+function addPrintType(){
+  const el = document.getElementById("newPrintType"); const v = (el && el.value||"").trim();
+  if(!v) return;
+  const list = printTypesList().slice();
+  if(list.includes(v)){ alert("الطبعة هذي موجودة"); return; }
+  list.push(v); state.printTypes = list;
+  logActivity(`إضافة طبعة جديدة: ${v}`);
+  saveState(); render();
+}
+// نقترح المقاس والطبعة من الاسم القديم (قبل ما تعتمدهم)
+function proposeItemFields(cat){
+  if(!cat || cat.fieldsSet) return null;
+  const fam = catFamilyName(cat);
+  let n = String(cat.name||"").replace(/\s+/g," ").trim();
+  let size = "";
+  const mm = n.match(/(?:حجم\s*)?(1\.\d{1,2})\s*متر/);
+  if(mm){ size = normSizeKey(mm[1]); n = n.replace(mm[0], " "); }
+  else if(/حجم\s*متوسط/.test(n)){ size = "1.30"; n = n.replace(/حجم\s*متوسط/, " "); }   // بهاء: شاربة المناسبات مقاسها متر وثلاثين
+  else if(/^\d+$/.test(n)){ size = n; n = ""; }                                          // «54» تحت عباية الشرقية مقاس
+  n = n.replace(/حجم/g," ").replace(/\s+/g," ").trim();
+  if(fam && n.indexOf(fam)===0) n = n.slice(fam.length).trim();
+  if(n==="جلد مناسبات") n = "طبعة جلد مناسبات";
+  let print = "", extra = n;
+  if(printTypesList().includes(n)){ print = n; extra = ""; }
+  if(!size && !print) return null;
+  return {size, print, extra};
+}
+function fieldsProposals(){
+  return state.categories.map(c=>({cat:c, p:proposeItemFields(c)})).filter(x=>x.p);
+}
+async function applyFieldsProposals(){
+  const list = fieldsProposals();
+  if(!list.length) return;
+  if(!(await showCustomConfirm(`نعبّي المقاس والطبعة لـ ${list.length} صنف زي ما في الجدول؟ المخزون والألوان والباركود والفواتير ما يتغيروش، بس الاسم يولي كامل في كل مكان.`))) return;
+  list.forEach(({cat,p})=>{ cat.size = p.size; cat.print = p.print; cat.extra = p.extra; cat.fieldsSet = true; });
+  logActivity(`تعبئة المقاس والطبعة لـ ${list.length} صنف من الأسماء القديمة`);
+  saveState(); render();
+  await autoRepublishIfNeeded(list.map(x=>x.cat.id));
+  autoPublishCourierInvoices();
+}
+function manageFieldsSectionHtml(){
+  const props = fieldsProposals();
+  const fillHtml = props.length ? `
+    <div class="section-hint">فيه ${props.length} صنف المقاس والطبعة مكتوبين في اسمهم بس. راجع الجدول، ولو صح اضغط «اعتمد». تقدر تعدّل أي صنف بعدين من زر 📏 جنبه.</div>
+    <div class="table-wrap" style="max-height:320px;"><table><thead><tr><th>الاسم القديم</th><th>المقاس</th><th>الطبعة</th><th>الاسم الجديد</th></tr></thead><tbody>
+    ${props.map(({cat,p})=>{ const preview = catFullLabel(Object.assign({}, cat, p, {fieldsSet:true}));
+      return `<tr><td>${esc(cat.name)}</td><td>${esc(sizeWords(p.size)||"-")}</td><td>${esc(p.print||"-")}</td><td><b>${esc(preview)}</b></td></tr>`; }).join("")}
+    </tbody></table></div>
+    <button class="btn" style="margin-top:8px;" onclick="applyFieldsProposals()">✅ اعتمد المقاس والطبعة للأصناف هذي</button>`
+    : `<div class="section-hint">كل الأصناف اللي فيها مقاس ولا طبعة معبّية ✔</div>`;
+  return `
+    <div class="section">
+      <div class="section-title">📏 المقاس والطبعة</div>
+      ${fillHtml}
+      <div class="section-hint" style="margin-top:12px;">الطبعات: ${printTypesList().map(esc).join("، ")}</div>
+      <div class="form-row">
+        <div class="field"><input type="text" id="newPrintType" placeholder="طبعة جديدة"></div>
+        <button class="btn secondary" onclick="addPrintType()">➕ إضافة طبعة</button>
+      </div>
+    </div>`;
+}
 function renderManage(){
   let familiesHtml = state.families.map(fam=>{
     const subs = state.subs.filter(s=>s.familyId===fam.id);
@@ -4207,15 +4391,16 @@ function renderManage(){
       const itemsHtml = items.map((c,i)=>{
         const t = catTotals(c);
         return `<div class="cat-item" style="cursor:default;">
-          <span>${esc(c.name)} <small>(مخزون ${fmtNum(t.stock)})</small></span>
+          <span>${esc(catInnerName(c))} <small>(مخزون ${fmtNum(t.stock)})</small>${catHasFields(c)?'':' <small style="color:var(--gold);">المقاس والطبعة مش معبّيين</small>'}</span>
           <span style="display:flex;gap:6px;align-items:center;">
+            <button class="btn ghost" title="المقاس والطبعة والسعر" onclick="toggleFieldsEditor('${c.id}')">📏</button>
             <button class="btn ghost" ${i===0?'disabled style="opacity:.35;"':''} onclick="moveItemUp('${c.id}')">▲</button>
             <button class="btn ghost" ${i===items.length-1?'disabled style="opacity:.35;"':''} onclick="moveItemDown('${c.id}')">▼</button>
             ${moveItemSelectHtml(c)}
             <button class="btn ghost" onclick="renameItem('${c.id}')">✎</button>
             <button class="btn ghost" onclick="deleteItem('${c.id}')">🗑</button>
           </span>
-        </div>`;
+        </div>${editingFieldsCatId===c.id ? fieldsEditorHtml(c) : ""}`;
       }).join("") || `<div class="empty-row">لا توجد أصناف في هذا التصنيف</div>`;
       return `
       <div style="margin-right:18px;margin-top:10px;border-right:2px solid var(--border);padding-right:12px;">
@@ -4228,7 +4413,9 @@ function renderManage(){
         </div>
         <div style="margin-top:6px;">${itemsHtml}</div>
         <div class="form-row" style="margin-top:8px;">
-          <div class="field"><input type="text" id="newItemName_${sub.id}" placeholder="اسم صنف جديد تحت هذا التصنيف"></div>
+          <div class="field"><label>المقاس</label>${sizeSelectHtml("newItemSize_"+sub.id, "")}</div>
+          <div class="field"><label>الطبعة</label>${printSelectHtml("newItemPrint_"+sub.id, "")}</div>
+          <div class="field"><label>اسم إضافي (اختياري لو اخترت مقاس ولا طبعة)</label><input type="text" id="newItemName_${sub.id}" placeholder="اسم صنف جديد تحت هذا التصنيف"></div>
           <button class="btn secondary" onclick="addItem('${sub.id}')">➕ إضافة صنف</button>
         </div>
       </div>`;
@@ -4251,6 +4438,7 @@ function renderManage(){
   }).join("");
 
   return `
+    ${manageFieldsSectionHtml()}
     <div class="section">
       <div class="section-title">➕ إضافة منتج رئيسي جديد</div>
       <div class="section-hint">مثال: "الشاربات" — ثم أضف تحته تصنيفات فرعية مثل "قماش طبي" و"قماش جمايكا" و"قماش انترنت"، وتحت كل تصنيف الأصناف الفعلية</div>
@@ -4527,7 +4715,7 @@ function subSelectOptions(familyId, selectedId){
   return state.subs.filter(s=>s.familyId===familyId).map(s=>`<option value="${s.id}" ${selectedId===s.id?'selected':''}>${esc(s.name)}</option>`).join("");
 }
 function itemSelectOptions(subId, selectedId){
-  return state.categories.filter(c=>c.subId===subId).map(c=>`<option value="${c.id}" ${selectedId===c.id?'selected':''}>${esc(c.name)}</option>`).join("");
+  return state.categories.filter(c=>c.subId===subId).map(c=>`<option value="${c.id}" ${selectedId===c.id?'selected':''}>${esc(catInnerName(c))}</option>`).join("");
 }
 function cascadingItemPickerHtml(prefix, hierarchy, onItemChangeFn){
   const {familyId, subId, catId} = hierarchy;
@@ -4545,7 +4733,7 @@ function onPuFamilyChange(familyId){
 }
 function onPuSubChange(subId){
   const items = state.categories.filter(c=>c.subId===subId);
-  document.getElementById("pu_item_cat").innerHTML = items.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join("");
+  document.getElementById("pu_item_cat").innerHTML = items.map(c=>`<option value="${c.id}">${esc(catInnerName(c))}</option>`).join("");
 }
 function paymentsSummary(payments){
   return (payments||[]).map(p=>`${ACCOUNT_LABELS[p.account]}${p.prepaid?" (مقدماً)":""}: ${fmtNum(p.amount)}`).join(" + ");
@@ -4562,9 +4750,9 @@ function addDraftPurchaseItem(){
   const price = parseFloat(document.getElementById("pu_item_price").value);
   const qty = parseFloat(document.getElementById("pu_item_qty").value);
   if(!price || price<=0 || !qty || qty<=0){ alert("يرجى إدخال سعر القطعة والعدد للبند (قيمة موجبة أكبر من صفر)"); return; }
-  if(catTracksColors(cat) && !color){ alert(`الصنف "${cat.name}" يتتبع المخزون حسب الألوان — يجب اختيار اللون.\n\nإذا حُفظ بدون لون ينقص المخزون الكلي ولا ينقص مخزون الألوان، فيظهر الصنف متوفراً في المتجر وهو غير موجود.`); return; }
+  if(catTracksColors(cat) && !color){ alert(`الصنف "${catFullLabel(cat)}" يتتبع المخزون حسب الألوان — يجب اختيار اللون.\n\nإذا حُفظ بدون لون ينقص المخزون الكلي ولا ينقص مخزون الألوان، فيظهر الصنف متوفراً في المتجر وهو غير موجود.`); return; }
   if(color) ensureBarcodeForItem(catId, color);
-  puDraftItems.push({catId, catName:cat.name, color, price, qty, total: Math.round(price*qty*100)/100});
+  puDraftItems.push({catId, catName:catFullLabel(cat), color, price, qty, total: Math.round(price*qty*100)/100});
   render();
 }
 function removeDraftPurchaseItem(idx){ draftRowEdit=null; puDraftItems.splice(idx,1); render(); }
@@ -4617,8 +4805,8 @@ function saveDraftRowEdit(kind){
   const qty = parseFloat(document.getElementById("de_qty").value);
   if(!cat){ alert("اختر الصنف"); return; }
   if(!price || price<=0 || !qty || qty<=0){ alert("يرجى إدخال سعر القطعة والعدد (قيمة موجبة أكبر من صفر)"); return; }
-  if(catTracksColors(cat) && !color){ alert(`الصنف "${cat.name}" يتتبع المخزون حسب الألوان — يجب اختيار اللون.\n\nإذا حُفظ بدون لون ينقص المخزون الكلي ولا ينقص مخزون الألوان، فيظهر الصنف متوفراً في المتجر وهو غير موجود.`); return; }
-  it.catId = catId; it.catName = cat.name; it.color = color; it.price = price; it.qty = qty;
+  if(catTracksColors(cat) && !color){ alert(`الصنف "${catFullLabel(cat)}" يتتبع المخزون حسب الألوان — يجب اختيار اللون.\n\nإذا حُفظ بدون لون ينقص المخزون الكلي ولا ينقص مخزون الألوان، فيظهر الصنف متوفراً في المتجر وهو غير موجود.`); return; }
+  it.catId = catId; it.catName = catFullLabel(cat); it.color = color; it.price = price; it.qty = qty;
   it.total = Math.round(price*qty*100)/100;
   if(kind==='pu' && color) ensureBarcodeForItem(catId, color);
   draftRowEdit = null;
@@ -4922,8 +5110,8 @@ function addDraftPendingItem(){
   const price = parseFloat(document.getElementById("pd_item_price").value);
   const qty = parseFloat(document.getElementById("pd_item_qty").value);
   if(!price || price<=0 || !qty || qty<=0){ alert("يرجى إدخال سعر القطعة والعدد للبند (قيمة موجبة أكبر من صفر)"); return; }
-  if(catTracksColors(cat) && !color){ alert(`الصنف "${cat.name}" يتتبع المخزون حسب الألوان — يجب اختيار اللون.\n\nإذا حُفظ بدون لون ينقص المخزون الكلي ولا ينقص مخزون الألوان، فيظهر الصنف متوفراً في المتجر وهو غير موجود.`); return; }
-  pdDraftItems.push({catId, catName:cat.name, color, price, qty, total: Math.round(price*qty*100)/100});
+  if(catTracksColors(cat) && !color){ alert(`الصنف "${catFullLabel(cat)}" يتتبع المخزون حسب الألوان — يجب اختيار اللون.\n\nإذا حُفظ بدون لون ينقص المخزون الكلي ولا ينقص مخزون الألوان، فيظهر الصنف متوفراً في المتجر وهو غير موجود.`); return; }
+  pdDraftItems.push({catId, catName:catFullLabel(cat), color, price, qty, total: Math.round(price*qty*100)/100});
   render();
 }
 function removeDraftPendingItem(idx){ draftRowEdit=null; pdDraftItems.splice(idx,1); render(); }
@@ -6028,7 +6216,7 @@ function onPdFamilyChange(familyId){
 }
 function onPdSubChange(subId){
   const items = state.categories.filter(c=>c.subId===subId);
-  document.getElementById("pd_item_cat").innerHTML = items.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join("");
+  document.getElementById("pd_item_cat").innerHTML = items.map(c=>`<option value="${c.id}">${esc(catInnerName(c))}</option>`).join("");
   onPdItemChange(items[0] ? items[0].id : "");
 }
 function onPdItemChange(catId){
@@ -6228,7 +6416,7 @@ function monthReportData(m){
   const pd = new Date(Date.UTC(Y, M-2, 15)); const prevKey = pd.toISOString().slice(0,7);
   const pick = x=>x ? {sales:r2(x.sales), profit:r2(x.profit), delivery:r2(x.delivery), expenses:r2(x.expenses)} : null;
   const history = Object.keys(all).filter(k=>k && k<=m).sort().slice(-6).map(k=>({month:k, profit:r2(all[k].profit)}));
-  const byCategory = Object.values(cur.byCategory||{}).map(c=>({name:c.catName, qty:r2(c.qty), sales:r2(c.sales), profit:r2(c.profit)}));
+  const byCategory = Object.entries(cur.byCategory||{}).map(([id,c])=>({name:catLabelById(id, c.catName), qty:r2(c.qty), sales:r2(c.sales), profit:r2(c.profit)}));
   const fx = Number(cur.fx)||0;
   let usd = null;
   try{
@@ -6354,7 +6542,7 @@ function yearReportData(Y){
   // الأصناف (من أرقام الشهور، المثبّتة منها بأرقامها المثبّتة)
   const cmap = {};
   months.forEach(m=>{ const c = all[m.month]; if(!c) return;
-    Object.values(c.byCategory||{}).forEach(x=>{ const n = x.catName||"-"; const o = cmap[n] = cmap[n] || {name:n, qty:0, sales:0, profit:0};
+    Object.entries(c.byCategory||{}).forEach(([id,x])=>{ const n = catLabelById(id, x.catName)||"-"; const o = cmap[id] = cmap[id] || {name:n, qty:0, sales:0, profit:0};
       o.qty += Number(x.qty)||0; o.sales += Number(x.sales)||0; o.profit += Number(x.profit)||0; }); });
   const byCategory = Object.values(cmap).map(o=>({name:o.name, qty:r2(o.qty), sales:r2(o.sales), profit:r2(o.profit)}));
   // المصروفات حسب النوع + عمولة البطاقة
@@ -6368,7 +6556,9 @@ function yearReportData(Y){
   const statuses = {done:{n:0,v:0}, partial:{n:0,v:0}, returned:{n:0,v:0}, cancelled:{n:0,v:0}};
   const add = (k, v)=>{ statuses[k].n++; statuses[k].v += Number(v)||0; };
   let pieces = 0, piecesTotal = 0; const cour = {}, cities = {tripoli:0, other:0}, cust = {}, colors = {}, sizes = {};
-  const sizeOf = (catId, catName)=>{ const cat = state.categories.find(c=>c.id===catId); const n = String((cat && cat.name) || catName || "");
+  const sizeOf = (catId, catName)=>{ const cat = state.categories.find(c=>c.id===catId);
+    if(cat && catHasFields(cat)) return cat.size ? sizeWords(cat.size) : "أصناف ثانية";
+    const n = String((cat && cat.name) || catName || "");
     const mm = n.match(/(1\.10|1\.1|1\.30|1\.3|1\.50|1\.5)\s*متر/); if(!mm) return "أصناف ثانية";
     return {"1.10":"متر وعشرة","1.1":"متر وعشرة","1.30":"متر وثلاثين","1.3":"متر وثلاثين","1.50":"متر وخمسين","1.5":"متر وخمسين"}[mm[1]]; };
   const sold = (catId, catName, color, price, q)=>{ if(!(q>0)) return;
@@ -6401,11 +6591,11 @@ function yearReportData(Y){
   const stockCats = [], staleList = []; let stockQty = 0, stockVal = 0;
   state.categories.forEach(cat=>{
     const t = catTotals(cat);
-    if(t.stock > 0.0001){ stockCats.push({name:cat.name, qty:r2(t.stock), value:r2(t.stockValue)}); stockQty += t.stock; stockVal += t.stockValue; }
+    if(t.stock > 0.0001){ stockCats.push({name:catFullLabel(cat), qty:r2(t.stock), value:r2(t.stockValue)}); stockQty += t.stock; stockVal += t.stockValue; }
     if(catTracksColors(cat)){
       const last = {}; t.saleItems.forEach(x=>{ if(x.color && (!last[x.color] || x.date > last[x.color])) last[x.color] = x.date; });
       Object.keys(cat.colors).forEach(c=>{ const q = effectiveColorQty(cat, c);
-        if(q > 0 && !(last[c] && last[c] >= cutStr)) staleList.push({name:cat.name, color:c, qty:r2(q), value:r2(q*t.avgP)}); });
+        if(q > 0 && !(last[c] && last[c] >= cutStr)) staleList.push({name:catFullLabel(cat), color:c, qty:r2(q), value:r2(q*t.avgP)}); });
     }
   });
   staleList.sort((a,b)=>b.value-a.value);
@@ -6461,7 +6651,7 @@ function monthlyProfitsLive(){
     row.sales += price*qty;
     row.qty += qty;
     row.profit += catProfit;
-    if(!row.byCategory[catId]) row.byCategory[catId] = {catName:cat.name, qty:0, sales:0, profit:0};
+    if(!row.byCategory[catId]) row.byCategory[catId] = {catName:catFullLabel(cat), qty:0, sales:0, profit:0};
     row.byCategory[catId].qty += qty;
     row.byCategory[catId].sales += price*qty;
     row.byCategory[catId].profit += catProfit;
@@ -6523,7 +6713,7 @@ function renderMonthlyProfits(){
     const row = map[m];
     const fx = Number(row.fx)||0;
     const net = row.profit + row.delivery - row.expenses + fx;
-    const catList = Object.values(row.byCategory).sort((a,b)=>b.profit-a.profit)
+    const catList = Object.entries(row.byCategory||{}).map(([id,c])=>Object.assign({}, c, {catName:catLabelById(id, c.catName)})).sort((a,b)=>b.profit-a.profit)
       .map(c=>`<li>${esc(c.catName)}: ${fmtNum(c.qty)} قطعة — مبيعات ${fmtNum(c.sales)} — ربح ${fmtNum(c.profit)}</li>`).join("") || "<li>لا توجد أصناف</li>";
     return `
     <tr class="${row._locked?'month-locked':'month-live'}">
@@ -7193,7 +7383,7 @@ function renderInventory(){
     const diff = hasActual ? (Number(ic.actual) - t.stock) : null;
     const diffColor = diff===null ? "" : (diff===0 ? "teal" : "danger");
     const diffLabel = diff===null ? "-" : (diff>0? "+"+fmtNum(diff) : fmtNum(diff));
-    return `<tr><td>${esc(c.name)}</td><td><span class="tag">${esc(catFamilyName(c))} ↳ ${esc(catSubName(c))}</span></td><td>${fmtNum(t.stock)}</td>
+    return `<tr><td>${esc(catFullLabel(c))}</td><td><span class="tag">${esc(catFamilyName(c))} ↳ ${esc(catSubName(c))}</span></td><td>${fmtNum(t.stock)}</td>
       <td><input type="number" step="1" style="width:80px;" value="${hasActual?esc(ic.actual):''}" onchange="setInventoryActual('${c.id}',this.value)"></td>
       <td class="${diffColor==='danger'?'kpi-value danger':diffColor==='teal'?'kpi-value teal':''}" style="font-weight:700;">${diffLabel}</td>
       <td><input type="text" style="width:140px;" value="${esc(ic.notes||'')}" onchange="setInventoryNotes('${c.id}',this.value)" placeholder="ملاحظات"></td></tr>`;
@@ -7276,7 +7466,7 @@ function buildPublicCatalogDataCore(){
       if(!Object.keys(colorImages).length) colorImages = null;
     }
     return {
-      id: c.id, name: c.name, family: catFamilyName(c), sub: catSubName(c),
+      id: c.id, name: catFullLabel(c), family: catFamilyName(c), sub: catSubName(c),
       price, colors, colorOrder: colors ? sortColorsCanonical(Object.keys(colors)) : null, stock: colors ? null : stock, barcode: c.barcode||"", image: c.onlineImageUrl||"", colorImages,
       isNew: !!(c.onlineSince && c.onlineSince>=newSince), bestSeller: best.has(c.id), maxQty
     };
@@ -7645,7 +7835,7 @@ function confirmStoreOrder(orderId){
     const cat = state.categories.find(c=>c.id===it.catId);
     if(!cat){ missing.push(it.catName||it.catId); return; }
     const price = Number(it.price)||0, qty = Number(it.qty)||0;
-    items.push({catId: cat.id, catName: cat.name, color: it.color||"", price, qty, total: Math.round(price*qty*100)/100});
+    items.push({catId: cat.id, catName: catFullLabel(cat), color: it.color||"", price, qty, total: Math.round(price*qty*100)/100});
   });
   if(!items.length){ alert("لا توجد أصناف صالحة في هذا الطلب (ربما حُذفت من المنظومة)"); return; }
   if(missing.length) alert("تنبيه: هذه الأصناف لم تعد موجودة في المنظومة ولن تُضاف: " + missing.join("، "));
@@ -7833,7 +8023,7 @@ function renderOnlineStoreAdmin(){
   const publishRows = state.categories.map(c=>{
     const t = catTotals(c);
     const defaultPrice = Math.round((t.avgS||0)*100)/100;
-    return `<tr><td>${esc(c.name)}</td><td><span class="tag">${esc(catFamilyName(c))} ↳ ${esc(catSubName(c))}</span></td>
+    return `<tr><td>${esc(catFullLabel(c))}</td><td><span class="tag">${esc(catFamilyName(c))} ↳ ${esc(catSubName(c))}</span></td>
       <td><input type="checkbox" ${c.onlineEnabled?'checked':''} onchange="toggleOnlineEnabled('${c.id}', this.checked)"></td>
       <td><input type="number" step="0.01" style="width:100px;" value="${c.onlinePrice!==null&&c.onlinePrice!==undefined?c.onlinePrice:''}" placeholder="${defaultPrice}" onchange="setOnlinePrice('${c.id}', this.value)"></td>
       <td style="text-align:center;">
@@ -8278,7 +8468,7 @@ function exportToExcel(){
     const catRows = state.categories.map(c=>{
       const t = catTotals(c);
       return {
-        "المنتج الرئيسي": catFamilyName(c), "التصنيف الفرعي": catSubName(c), "الصنف": c.name,
+        "المنتج الرئيسي": catFamilyName(c), "التصنيف الفرعي": catSubName(c), "الصنف": catFullLabel(c), "المقاس": sizeWords(c.size), "الطبعة": c.print||"",
         "عدد قطع المشتريات": Math.round(t.pQty*100)/100, "إجمالي مبلغ المشتريات": Math.round(t.pAmt*100)/100, "متوسط سعر الشراء": Math.round(t.avgP*100)/100,
         "عدد قطع المبيعات": Math.round(t.sQty*100)/100, "إجمالي مبلغ المبيعات": Math.round(t.sAmt*100)/100, "متوسط سعر البيع": Math.round(t.avgS*100)/100,
         "المخزون الحالي": Math.round(t.stock*100)/100, "قيمة المخزون": Math.round(t.stockValue*100)/100, "الأرباح": Math.round(t.profit*100)/100,
@@ -8288,7 +8478,7 @@ function exportToExcel(){
 
     const purRows = [];
     state.purchaseInvoices.forEach(inv=> inv.items.forEach(it=> purRows.push({
-      "رقم الفاتورة": inv.number, التاريخ: inv.date, البائع: inv.seller||"", المنتج: itemFamilyOf(it), التصنيف: itemSubOf(it), الصنف: it.catName, اللون: it.color||"",
+      "رقم الفاتورة": inv.number, التاريخ: inv.date, البائع: inv.seller||"", المنتج: itemFamilyOf(it), التصنيف: itemSubOf(it), الصنف: itemFullLabel(it), اللون: it.color||"",
       السعر: it.price, العدد: it.qty, الإجمالي: itemTotal(it), "طريقة الدفع": paymentsSummary(inv.payments)
     })));
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(purRows.length?purRows:[{ملاحظة:"لا توجد فواتير شراء بعد"}]), "فواتير الشراء");
@@ -8296,7 +8486,7 @@ function exportToExcel(){
     const salRows = [];
     allSalesRecordsForDisplay().filter(inv=>!inv.isCancelled).forEach(inv=> inv.items.forEach(it=> salRows.push({
       "رقم الفاتورة": inv.number, "تصنيف الفاتورة": cityGroupLabel(inv.cityGroup), التاريخ: inv.date, المصدر: inv.source, الحالة: inv.statusLabel||"مكتملة",
-      المنتج: itemFamilyOf(it), التصنيف: itemSubOf(it), الصنف: it.catName, اللون: it.color||"", السعر: it.price, العدد: it.qty, الإجمالي: it.total, "الهاتف 1": inv.phone1||"", "الهاتف 2": inv.phone2||"", العنوان: inv.city||"",
+      المنتج: itemFamilyOf(it), التصنيف: itemSubOf(it), الصنف: itemFullLabel(it), اللون: it.color||"", السعر: it.price, العدد: it.qty, الإجمالي: it.total, "الهاتف 1": inv.phone1||"", "الهاتف 2": inv.phone2||"", العنوان: inv.city||"",
       "طريقة الدفع": paymentsSummary(inv.payments), "عمولة بطاقة": inv.cardFeeApplied ? inv.cardFeeAmount : 0
     })));
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(salRows.length?salRows:[{ملاحظة:"لا توجد فواتير بيع بعد"}]), "فواتير البيع");
@@ -8304,7 +8494,7 @@ function exportToExcel(){
     const pendRows = [];
     state.pendingInvoices.forEach(inv=> inv.items.forEach(it=> pendRows.push({
       "رقم الفاتورة": inv.number, "تصنيف الفاتورة": cityGroupLabel(inv.cityGroup), الحالة: ({pending:'معلقة', shortage:'نواقص', resolved:'مؤكدة (بيع)', returned:'مرتجعة بالكامل', cancelled:'طلبية ملغية'})[inv.status] || inv.status,
-      التاريخ: inv.date, المنتج: itemFamilyOf(it), التصنيف: itemSubOf(it), الصنف: it.catName, اللون: it.color||"", السعر: it.price, "العدد الأصلي": it.qty, "المُباع فعلياً": it.soldQty===null||it.soldQty===undefined?"":it.soldQty,
+      التاريخ: inv.date, المنتج: itemFamilyOf(it), التصنيف: itemSubOf(it), الصنف: itemFullLabel(it), اللون: it.color||"", السعر: it.price, "العدد الأصلي": it.qty, "المُباع فعلياً": it.soldQty===null||it.soldQty===undefined?"":it.soldQty,
       "الهاتف 1": inv.phone1||"", "الهاتف 2": inv.phone2||"", العنوان: invoiceFullAddress(inv), "سعر التوصيل": inv.deliveryPrice||0, ملاحظة: inv.returnedNote||""
     })));
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(pendRows.length?pendRows:[{ملاحظة:"لا توجد فواتير مبدئية بعد"}]), "فواتير مبدئية");
@@ -8312,7 +8502,7 @@ function exportToExcel(){
     const colorRows = [];
     state.categories.forEach(c=>{
       if(c.colors){
-        sortColorsCanonical(Object.keys(c.colors)).forEach(color=> colorRows.push({الصنف:c.name, "المنتج الرئيسي":catFamilyName(c), "التصنيف الفرعي":catSubName(c), اللون:color, الكمية:c.colors[color]}));
+        sortColorsCanonical(Object.keys(c.colors)).forEach(color=> colorRows.push({الصنف:catFullLabel(c), "المنتج الرئيسي":catFamilyName(c), "التصنيف الفرعي":catSubName(c), اللون:color, الكمية:c.colors[color]}));
       }
     });
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(colorRows.length?colorRows:[{ملاحظة:"لا توجد بيانات ألوان"}]), "الألوان");
@@ -8356,8 +8546,8 @@ function exportToExcel(){
 
     const monthCatRows = [];
     Object.keys(monthMap).sort().forEach(m=>{
-      Object.values(monthMap[m].byCategory).forEach(c=> monthCatRows.push({
-        الشهر: monthLabel(m), الصنف: c.catName, "عدد القطع": Math.round(c.qty*100)/100,
+      Object.entries(monthMap[m].byCategory||{}).forEach(([id,c])=> monthCatRows.push({
+        الشهر: monthLabel(m), الصنف: catLabelById(id, c.catName), "عدد القطع": Math.round(c.qty*100)/100,
         المبيعات: Math.round(c.sales*100)/100, الربح: Math.round(c.profit*100)/100
       }));
     });
@@ -8371,7 +8561,7 @@ function exportToExcel(){
     const invRows = state.categories.map(c=>{
       const t = catTotals(c); const ic = state.inventoryCheck[c.id] || {};
       const hasActual = ic.actual !== "" && ic.actual !== undefined && ic.actual !== null;
-      return { الصنف:c.name, "المنتج الرئيسي":catFamilyName(c), "التصنيف الفرعي":catSubName(c), "مخزون النظام":Math.round(t.stock*100)/100,
+      return { الصنف:catFullLabel(c), "المنتج الرئيسي":catFamilyName(c), "التصنيف الفرعي":catSubName(c), "مخزون النظام":Math.round(t.stock*100)/100,
         "المخزون الفعلي": hasActual? ic.actual : "", "الفرق": hasActual? Math.round((ic.actual-t.stock)*100)/100 : "", ملاحظات: ic.notes||"" };
     });
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(invRows), "الجرد");
