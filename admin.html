@@ -708,15 +708,22 @@ function tsMs(s){
   return Date.parse(t);
 }
 
+// رابط المشروع والمفتاح العلني (publishable) مش سريين، هم نفسهم مكتوبين في المتجر وبوابة المندوبين.
+// لو المتصفح ما عندهش إعدادات محفوظة، يستعمل هذول، فأي متصفح جديد يطلب بس البريد وكلمة السر.
+const DEFAULT_SUPABASE_URL = "https://wgodzednsugquxfnhqiw.supabase.co";
+const DEFAULT_SUPABASE_KEY = "sb_publishable_Ae_4_ZfZDnwtgGWuJ17B3g_a_CP34UZ";
 function getSupabaseConfig(){
-  try{ return { url: localStorage.getItem("bh_supabase_url")||"", key: localStorage.getItem("bh_supabase_key")||"", email: localStorage.getItem("bh_supabase_email")||"" }; }
-  catch(e){ return {url:"", key:"", email:""}; }
+  try{
+    // لو المدير ضغط «قطع الاتصال» على هذا الجهاز، ما نرجعوش للإعدادات الافتراضية
+    if(localStorage.getItem("bh_supabase_disconnected")==="1") return { url: localStorage.getItem("bh_supabase_url")||"", key: localStorage.getItem("bh_supabase_key")||"", email: localStorage.getItem("bh_supabase_email")||"" };
+    return { url: localStorage.getItem("bh_supabase_url")||DEFAULT_SUPABASE_URL, key: localStorage.getItem("bh_supabase_key")||DEFAULT_SUPABASE_KEY, email: localStorage.getItem("bh_supabase_email")||"" }; }
+  catch(e){ return {url:DEFAULT_SUPABASE_URL, key:DEFAULT_SUPABASE_KEY, email:""}; }
 }
 function saveSupabaseConfig(url, key, email){
-  try{ localStorage.setItem("bh_supabase_url", url); localStorage.setItem("bh_supabase_key", key); if(email) localStorage.setItem("bh_supabase_email", email); }catch(e){}
+  try{ localStorage.setItem("bh_supabase_url", url); localStorage.setItem("bh_supabase_key", key); if(email) localStorage.setItem("bh_supabase_email", email); localStorage.removeItem("bh_supabase_disconnected"); }catch(e){}
 }
 function clearSupabaseConfig(){
-  try{ localStorage.removeItem("bh_supabase_url"); localStorage.removeItem("bh_supabase_key"); }catch(e){}
+  try{ localStorage.removeItem("bh_supabase_url"); localStorage.removeItem("bh_supabase_key"); localStorage.setItem("bh_supabase_disconnected", "1"); }catch(e){}
   if(realtimeChannel && supabaseClient){ try{ supabaseClient.removeChannel(realtimeChannel); }catch(e){} }
   if(onlineStoreChannel && supabaseClient){ try{ supabaseClient.removeChannel(onlineStoreChannel); }catch(e){} }
   if(courierReturnsChannel && supabaseClient){ try{ supabaseClient.removeChannel(courierReturnsChannel); }catch(e){} }
